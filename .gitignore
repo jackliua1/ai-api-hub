@@ -1,0 +1,23 @@
+# deps / build
+/vendor/
+/bin/
+/dist/
+*.exe
+*.test
+*.out
+
+# env & secrets
+.env
+.env.local
+
+# ide / os
+.idea/
+.vscode/
+.DS_Store
+
+# runtime uploads & logs
+/uploads/
+*.log
+
+# superpowers brainstorm
+.superpowers/
