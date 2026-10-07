@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-api-hub · 管理端效果图</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css?v=2">
+<style>
+  /* 管理端细节 */
+  .proof {
+    width: 72px; height: 96px; border-radius: 6px; border: 1px solid var(--line);
+    background: repeating-linear-gradient(45deg, #0E1729 0 8px, #0B121E 8px 16px);
+    display:grid; place-items:center; font-size: 10px; color: var(--text-3); cursor: zoom-in;
+  }
+  .track { display:grid; gap: 8px; }
+  .track .step {
+    display:flex; gap: 12px; align-items:flex-start; padding: 10px 14px;
+    border: 1px solid var(--line); border-radius: 8px; background: rgba(34,211,238,.04); font-size: 13px;
+  }
+  .track .step .no {
+    width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0;
+    display:grid; place-items:center; font-family: var(--mono); font-size: 11px;
+    background: var(--ink-3); color:#fff;
+  }
+  .track .step.bad { border-color: rgba(251,113,133,.35); background: rgba(251,113,133,.07); }
+  .track .step.bad .no { background: var(--danger); }
+  .track .step.ok { border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.06); }
+  .track .step.ok .no { background: var(--primary); color:#041018; }
+  .kv { display:grid; grid-template-columns: 110px 1fr; gap: 6px 14px; font-size: 13.5px; }
+  .kv dt { color: var(--text-3); }
+  .kv dd { font-family: var(--mono); font-size: 13px; }
+
+  /* 横向占比条形图 */
+  .hbars { display:grid; gap:10px; }
+  .hb { display:grid; grid-template-columns: 118px 1fr 128px; gap:12px; align-items:center; }
+  .hb .l {
+    font-size:12.5px; color:var(--text-2); white-space:nowrap;
+    overflow:hidden; text-overflow:ellipsis;
+  }
+  .hb .l.model { font-family:var(--mono); font-size:12px; color:var(--text); font-weight:600; }
+  .hb .tk { height:18px; background:var(--line-2); border-radius:5px; overflow:hidden; position:relative; }
+  .hb .tk i {
+    display:block; height:100%; border-radius:5px; min-width:2px;
+    background:linear-gradient(90deg, #22D3EE, #3B82F6);
+    box-shadow: 0 0 12px rgba(34,211,238,.35);
+  }
+  .hb .tk i.zero { background: var(--line); }
+  .hb .v {
+    text-align:right; font-family:var(--mono); font-size:11.5px;
+    color:var(--text-3); white-space:nowrap;
+  }
+  .hb .v b { color:var(--text); font-size:12.5px; font-weight:600; margin-right:5px; }
+  .hb:hover .tk i { filter:brightness(1.08); }
+  .chart-cap {
+    display:flex; justify-content:space-between; align-items:center;
+    font-size:11px; letter-spacing:.08em; text-transform:uppercase;
+    color:var(--text-3); margin-bottom:10px;
+  }
+</style>
+</head>
+<body>
+<div class="app">
+
+<!-- ==================== 侧栏 ==================== -->
+<aside class="sidebar">
+  <div class="logo"><span class="mark">⌁</span> ai-api-hub <span class="env">ADMIN</span></div>
+  <nav class="nav">
+    <div class="grp">运营</div>
+    <a data-link="dashboard" href="#/dashboard"><span class="ic">▦</span> 仪表盘</a>
+    <a data-link="alerts" href="#/alerts"><span class="ic">⚠</span> 告警 <span class="badge">3</span></a>
+    <a data-link="settlements" href="#/settlements"><span class="ic">⊖</span> 欠费列表 <span class="badge">3</span></a>
+    <div class="grp">资源</div>
+    <a data-link="providers" href="#/providers"><span class="ic">◈</span> 供应商</a>
+    <a data-link="channels" href="#/channels"><span class="ic">⇄</span> 渠道</a>
+    <a data-link="models" href="#/models"><span class="ic">◇</span> 模型管理</a>
+    <a data-link="prices" href="#/prices"><span class="ic">¥</span> 定价与倍率</a>
+    <div class="grp">客户</div>
+    <a data-link="users" href="#/users"><span class="ic">◉</span> 用户</a>
+    <a data-link="orders" href="#/orders"><span class="ic">▣</span> 充值订单 <span class="badge">2</span></a>
+    <a data-link="invites" href="#/invites"><span class="ic">⌁</span> 邀请码</a>
+    <div class="grp">数据</div>
+    <a data-link="stats" href="#/stats"><span class="ic">◔</span> 统计报表</a>
+    <a data-link="requests" href="#/requests"><span class="ic">⌕</span> 调用检索</a>
+    <a data-link="audit" href="#/audit"><span class="ic">≡</span> 审计日志</a>
+    <div class="grp">系统</div>
+    <a data-link="announcements" href="#/announcements"><span class="ic">✎</span> 公告</a>
+    <a data-link="settings" href="#/settings"><span class="ic">⚙</span> 设置</a>
+  </nav>
+  <div class="side-foot"><div class="avatar">A</div> admin <span class="grow" style="flex:1"></span><a href="index.html" style="color:#46597A">首页</a></div>
+</aside>
+
+<!-- ==================== 内容区 ==================== -->
+<div>
+  <header class="topbar">
+    <h1 id="t-title">仪表盘</h1>
+    <span class="crumb" id="t-crumb">运营 / 仪表盘</span>
+    <div class="spacer"></div>
+    <span class="kbd">v1.0.0 · prod</span>
+    <button class="btn sm" onclick="toast('效果图：切换到用户端视角')">预览用户端</button>
+    <div class="avatar">A</div>
+  </header>
+
+  <main class="main">
+
+  <!-- ============ 仪表盘 ============ -->
+  <section data-page="dashboard" data-title="仪表盘" data-crumb="运营 / 仪表盘">
+    <div style="display:grid;gap:12px" class="mb16">
+      <div class="alert bad"><span>●</span><div><b>3 笔结算失败待追缴</b>：扣款时余额不足（流式已发出无法追回），<a href="#/settlements">前往欠费列表 →</a></div></div>
+      <div class="alert warn"><span>⚠️</span><div><b>单渠道在售警告</b>：模型 <span class="mono">kimi-k2</span> 仅 1 家供应商渠道，请补充第二渠道。</div></div>
+    </div>
+
+    <div class="stats mb16">
+      <div class="stat"><div class="lb"><span>今日收入</span><span class="mono">IN</span></div><div class="v">¥1,284.51</div><div class="delta pos">▲ 12.4% 较昨日</div></div>
+      <div class="stat i"><div class="lb"><span>今日成本</span><span class="mono">COST</span></div><div class="v">¥898.31</div><div class="delta muted">按渠道进货价逐笔固化</div></div>
+      <div class="stat a"><div class="lb"><span>今日利润</span><span class="mono">PROFIT</span></div><div class="v">¥386.20</div><div class="delta pos">毛利率 30.1%</div></div>
+      <div class="stat d"><div class="lb"><span>今日调用 / 失败率</span><span class="mono">CALLS</span></div><div class="v">42,809 <small>· 0.42%</small></div><div class="delta neg">告警 3 条未处理</div></div>
+    </div>
+
+    <div class="grid2 wide-l mb16">
+      <div class="card">
+        <div class="card-h"><h3>近 7 日收入 / 成本</h3>
+          <div class="grow"></div>
+          <div class="legend"><span><i style="background:var(--primary);color:var(--primary)"></i>收入</span><span><i style="background:var(--info);color:var(--info)"></i>成本</span></div>
+        </div>
+        <div class="card-b">
+          <div class="bars">
+            <div class="b"><i style="height:34%"></i><i class="s2" style="height:24%"></i></div>
+            <div class="b"><i style="height:44%"></i><i class="s2" style="height:31%"></i></div>
+            <div class="b"><i style="height:28%"></i><i class="s2" style="height:20%"></i></div>
+            <div class="b"><i style="height:52%"></i><i class="s2" style="height:37%"></i></div>
+            <div class="b"><i style="height:47%"></i><i class="s2" style="height:33%"></i></div>
+            <div class="b"><i style="height:58%"></i><i class="s2" style="height:41%"></i></div>
+            <div class="b"><i style="height:50%"></i><i class="s2" style="height:35%"></i></div>
+          </div>
+          <div class="bars-x"><span>10-01</span><span>10-02</span><span>10-03</span><span>10-04</span><span>10-05</span><span>10-06</span><span>今日</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h3>渠道健康</h3><span class="card-sub">近 5 分钟</span><div class="grow"></div><a class="btn link" href="#/channels">管理 →</a></div>
+        <div class="card-b flush">
+          <table class="tbl">
+            <tbody>
+              <tr><td><b>DeepSeek-官方</b><div class="hint mono">deepseek.com</div></td><td class="num">0%</td><td><span class="tag ok">正常</span></td></tr>
+              <tr><td><b>通义-官方</b><div class="hint mono">dashscope.aliyuncs</div></td><td class="num">2%</td><td><span class="tag ok">正常</span></td></tr>
+              <tr><td><b>Moonshot-代理A</b><div class="hint mono">proxy.example.net</div></td><td class="num acc">41%</td><td><span class="tag warn">观察中</span></td></tr>
+              <tr><td><b>智谱-官方</b><div class="hint mono">open.bigmodel.cn</div></td><td class="num">0%</td><td><span class="tag ok">正常</span></td></tr>
+              <tr><td><b>豆包-备用</b><div class="hint mono">ark.cn-beijing.volces</div></td><td class="num neg">100%</td><td><span class="tag bad">熔断中</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 供应商 / 模型 请求数据 -->
+    <div class="grid2 mb16">
+      <div class="card">
+        <div class="card-h"><h3>供应商请求数据</h3><span class="card-sub">今日 · 按供应商聚合</span><div class="grow"></div><a class="btn link" href="#/stats">完整报表 →</a></div>
+        <div class="card-b">
+          <div class="chart-cap"><span>请求数占比</span><span class="mono">TOTAL 42,809</span></div>
+          <div class="hbars">
+            <div class="hb"><span class="l">DeepSeek</span><div class="tk"><i style="width:59.6%"></i></div><span class="v"><b>25,520</b>59.6%</span></div>
+            <div class="hb"><span class="l">通义千问</span><div class="tk"><i style="width:19.0%"></i></div><span class="v"><b>8,122</b>19.0%</span></div>
+            <div class="hb"><span class="l">Moonshot</span><div class="tk"><i style="width:14.5%"></i></div><span class="v"><b>6,204</b>14.5%</span></div>
+            <div class="hb"><span class="l">智谱 GLM</span><div class="tk"><i style="width:6.9%"></i></div><span class="v"><b>2,963</b>6.9%</span></div>
+            <div class="hb"><span class="l">火山引擎 豆包</span><div class="tk"><i class="zero" style="width:0%"></i></div><span class="v"><b>0</b>0%</span></div>
+          </div>
+        </div>
+        <div class="card-b flush" style="border-top:1px solid var(--line-2)">
+          <table class="tbl">
+            <thead><tr><th>供应商</th><th class="num">请求</th><th class="num">Tokens</th><th class="num">收入</th><th class="num">失败率</th></tr></thead>
+            <tbody>
+              <tr><td><b>DeepSeek</b><div class="hint">2 渠道 · 2 模型</div></td><td class="num">25,520</td><td class="num">34.2M</td><td class="num">¥898.72</td><td class="num pos">0.1%</td></tr>
+              <tr><td><b>通义千问</b><div class="hint">2 渠道 · 1 模型</div></td><td class="num">8,122</td><td class="num">14.8M</td><td class="num">¥247.90</td><td class="num acc">1.2%</td></tr>
+              <tr><td><b>Moonshot</b><div class="hint">1 渠道 · 1 模型</div></td><td class="num">6,204</td><td class="num">8.6M</td><td class="num">¥96.51</td><td class="num neg">3.8%</td></tr>
+              <tr><td><b>智谱 GLM</b><div class="hint">1 渠道 · 1 模型</div></td><td class="num">2,963</td><td class="num">3.8M</td><td class="num">¥41.38</td><td class="num pos">0.2%</td></tr>
+              <tr><td><b>火山引擎 豆包</b><div class="hint muted">已暂停 · 无请求</div></td><td class="num muted">0</td><td class="num muted">0</td><td class="num muted">¥0.00</td><td class="num muted">—</td></tr>
+              <tr style="background:rgba(34,211,238,.07);font-weight:600"><td>合计</td><td class="num">42,809</td><td class="num">61.4M</td><td class="num">¥1,284.51</td><td class="num">0.42%</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h3>模型请求数据</h3><span class="card-sub">今日 · 按平台模型聚合</span><div class="grow"></div><a class="btn link" href="#/models">模型管理 →</a></div>
+        <div class="card-b">
+          <div class="chart-cap"><span>请求数占比</span><span class="mono">TOTAL 42,809</span></div>
+          <div class="hbars">
+            <div class="hb"><span class="l model">deepseek-chat</span><div class="tk"><i style="width:54.7%"></i></div><span class="v"><b>23,406</b>54.7%</span></div>
+            <div class="hb"><span class="l model">deepseek-reasoner</span><div class="tk"><i style="width:4.9%"></i></div><span class="v"><b>2,114</b>4.9%</span></div>
+            <div class="hb"><span class="l model">qwen-max</span><div class="tk"><i style="width:19.0%"></i></div><span class="v"><b>8,122</b>19.0%</span></div>
+            <div class="hb"><span class="l model">kimi-k2</span><div class="tk"><i style="width:14.5%"></i></div><span class="v"><b>6,204</b>14.5%</span></div>
+            <div class="hb"><span class="l model">glm-4-air</span><div class="tk"><i style="width:6.9%"></i></div><span class="v"><b>2,963</b>6.9%</span></div>
+          </div>
+        </div>
+        <div class="card-b flush" style="border-top:1px solid var(--line-2)">
+          <table class="tbl">
+            <thead><tr><th>模型</th><th class="num">请求</th><th class="num">Tokens</th><th class="num">收入</th><th class="num">失败率</th></tr></thead>
+            <tbody>
+              <tr><td class="model">deepseek-chat</td><td class="num">23,406</td><td class="num">29.4M</td><td class="num">¥712.30</td><td class="num pos">0.1%</td></tr>
+              <tr><td class="model">deepseek-reasoner</td><td class="num">2,114</td><td class="num">4.8M</td><td class="num">¥186.42</td><td class="num pos">0.4%</td></tr>
+              <tr><td class="model">qwen-max</td><td class="num">8,122</td><td class="num">14.8M</td><td class="num">¥247.90</td><td class="num acc">1.2%</td></tr>
+              <tr><td class="model">kimi-k2</td><td class="num">6,204</td><td class="num">8.6M</td><td class="num">¥96.51</td><td class="num neg">3.8%</td></tr>
+              <tr><td class="model">glm-4-air</td><td class="num">2,963</td><td class="num">3.8M</td><td class="num">¥41.38</td><td class="num pos">0.1%</td></tr>
+              <tr style="background:rgba(34,211,238,.07);font-weight:600"><td>合计</td><td class="num">42,809</td><td class="num">61.4M</td><td class="num">¥1,284.51</td><td class="num">0.42%</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>最近告警</h3><div class="grow"></div><a class="btn link" href="#/alerts">全部 →</a></div>
+      <div class="card-b flush">
+        <table class="tbl">
+          <thead><tr><th>级别</th><th>来源</th><th>内容</th><th>时间</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr><td><span class="tag bad">critical</span></td><td>渠道</td><td>豆包-备用 连续失败 12 次，已熔断</td><td class="mono">14:05</td><td><span class="tag warn">未处理</span></td></tr>
+            <tr><td><span class="tag warn">warning</span></td><td>结算</td><td>3 笔请求扣款失败，共 ¥1.82 待追缴</td><td class="mono">13:47</td><td><span class="tag warn">未处理</span></td></tr>
+            <tr><td><span class="tag warn">warning</span></td><td>供应商</td><td>Moonshot 代理A 余额低于阈值 ¥50</td><td class="mono">12:10</td><td><span class="tag warn">未处理</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 供应商 ============ -->
+  <section data-page="providers" data-title="供应商" data-crumb="资源 / 供应商">
+    <div class="page-h flex">
+      <div class="grow"><h2>供应商</h2><p>供应商是主体（跟谁合作、用什么适配器），渠道是接入点；暂停供应商将同时下线其全部渠道</p></div>
+      <button class="btn primary" onclick="toast('效果图：新建供应商 = code + adapter + 合作状态')">＋ 新建供应商</button>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>供应商</th><th>code</th><th>适配器</th><th class="num">渠道</th><th class="num">提供模型</th><th class="num">近 7 天消耗</th><th class="num">近 7 天成本</th><th>状态</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><b>深度求索（DeepSeek）</b><div class="hint">合同价 · 王经理 138****</div></td><td class="mono">deepseek</td><td><span class="tag info plain mono">openaicompat</span></td><td class="num">2</td><td class="num">2</td><td class="num">¥6,412.30</td><td class="num">¥3,206.15</td><td><span class="tag ok">合作中</span></td><td class="right nowrap"><button class="btn link" onclick="toast('效果图：详情页 = 渠道/模型/7天消耗/余额告警')">详情</button><button class="btn link">编辑</button></td></tr>
+            <tr><td><b>阿里云 通义千问</b><div class="hint">官网账号 · 子账号 AK</div></td><td class="mono">qwen</td><td><span class="tag info plain mono">openaicompat</span></td><td class="num">2</td><td class="num">3</td><td class="num">¥4,180.66</td><td class="num">¥2,090.33</td><td><span class="tag ok">合作中</span></td><td class="right nowrap"><button class="btn link" onclick="toast('效果图：详情页 = 渠道/模型/7天消耗/余额告警')">详情</button><button class="btn link">编辑</button></td></tr>
+            <tr><td><b>Moonshot AI</b><div class="hint">代理商 A 供货</div></td><td class="mono">kimi</td><td><span class="tag info plain mono">openaicompat</span></td><td class="num">1</td><td class="num">1</td><td class="num">¥1,806.42</td><td class="num">¥1,204.28</td><td><span class="tag warn">关注</span></td><td class="right nowrap"><button class="btn link">详情</button><button class="btn link">编辑</button></td></tr>
+            <tr><td><b>智谱 GLM</b></td><td class="mono">zhipu</td><td><span class="tag info plain mono">openaicompat</span></td><td class="num">1</td><td class="num">2</td><td class="num">¥912.08</td><td class="num">¥456.04</td><td><span class="tag ok">合作中</span></td><td class="right nowrap"><button class="btn link">详情</button><button class="btn link">编辑</button></td></tr>
+            <tr><td><b>火山引擎 豆包</b><div class="hint">合同到期 2026-11-30</div></td><td class="mono">doubao</td><td><span class="tag info plain mono">openaicompat</span></td><td class="num">2</td><td class="num">2</td><td class="num">¥0.00</td><td class="num">¥0.00</td><td><span class="tag gray">已暂停</span></td><td class="right nowrap"><button class="btn link">详情</button><button class="btn link">编辑</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint mt8">删除保护：下挂渠道时禁止删除，只能暂停（status=paused）。</p>
+  </section>
+
+  <!-- ============ 渠道 ============ -->
+  <section data-page="channels" data-title="渠道" data-crumb="资源 / 渠道">
+    <div class="page-h flex">
+      <div class="grow"><h2>渠道管理</h2><p>同一供应商可挂多条渠道（官方 / 代理商 / 备用端点）；健康状态来自近 5 分钟巡检与熔断器</p></div>
+      <button class="btn" onclick="toast('效果图：批量连通性测试')">全部测试</button>
+      <button class="btn primary" onclick="toast('效果图：新建渠道 = 选供应商 + 端点 + Key + 权重')">＋ 新建渠道</button>
+    </div>
+
+    <div class="alert warn mb16"><span>⚠️</span><div><b>≥2 供应商规则</b>：每个在售模型至少配置 2 家供应商渠道，否则故障转移不可用（当前 <span class="mono">kimi-k2</span>、<span class="mono">glm-4-air</span> 不满足）。</div></div>
+
+    <div class="card">
+      <div class="toolbar">
+        <input class="input search" placeholder="搜索渠道名 / 端点…">
+        <select class="select"><option>全部供应商</option><option>DeepSeek</option><option>通义千问</option></select>
+        <select class="select"><option>全部状态</option><option>启用</option><option>熔断中</option><option>自动禁用</option></select>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>渠道</th><th>供应商</th><th>端点</th><th class="num">权重/优先级</th><th class="num">失败率(5m)</th><th class="num">模型</th><th>状态</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><b>DeepSeek-官方</b></td><td>DeepSeek</td><td class="mono muted" style="font-size:12px">api.deepseek.com</td>
+              <td class="num">100 / 10</td><td class="num pos">0%</td><td class="num">2</td>
+              <td><span class="tag ok">启用</span></td>
+              <td class="right nowrap"><button class="btn sm" onclick="toast('效果图：发送 1-token 测试请求，延迟 342ms 通过')">测试</button> <button class="btn link">编辑</button></td>
+            </tr>
+            <tr>
+              <td><b>DeepSeek-备用端点</b></td><td>DeepSeek</td><td class="mono muted" style="font-size:12px">backup.deepseek.com</td>
+              <td class="num">50 / 20</td><td class="num pos">0%</td><td class="num">2</td>
+              <td><span class="tag ok">启用</span></td>
+              <td class="right nowrap"><button class="btn sm" onclick="toast('效果图：发送 1-token 测试请求')">测试</button> <button class="btn link">编辑</button></td>
+            </tr>
+            <tr>
+              <td><b>Moonshot-代理A</b></td><td>Moonshot</td><td class="mono muted" style="font-size:12px">proxy.example.net/kimi</td>
+              <td class="num">100 / 15</td><td class="num acc">41%</td><td class="num">1</td>
+              <td><span class="tag warn">观察中</span></td>
+              <td class="right nowrap"><button class="btn sm" onclick="toast('效果图：发送 1-token 测试请求')">测试</button> <button class="btn link">编辑</button></td>
+            </tr>
+            <tr>
+              <td><b>豆包-备用</b></td><td>火山引擎</td><td class="mono muted" style="font-size:12px">ark.cn-beijing.volces.com</td>
+              <td class="num">80 / 30</td><td class="num neg">100%</td><td class="num">2</td>
+              <td><span class="tag bad">熔断中</span></td>
+              <td class="right nowrap"><button class="btn sm" onclick="toast('效果图：手动 enable 解除熔断并恢复探测')">恢复</button> <button class="btn link">编辑</button></td>
+            </tr>
+            <tr>
+              <td><b>智谱-官方</b></td><td>智谱 GLM</td><td class="mono muted" style="font-size:12px">open.bigmodel.cn/api/paas</td>
+              <td class="num">100 / 10</td><td class="num pos">0%</td><td class="num">2</td>
+              <td><span class="tag gray">自动禁用</span></td>
+              <td class="right nowrap"><button class="btn sm" onclick="toast('效果图：enable = 解除 auto_disabled + 关闭熔断')">启用</button> <button class="btn link">编辑</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card mt16">
+      <div class="card-h"><h3>渠道模型映射与进货价</h3><span class="card-sub">每渠道 × 平台模型一行 · 进货单价单位：元 / 百万 token 用量</span><div class="grow"></div>
+        <button class="btn sm primary" onclick="toast('效果图：新增映射 = 渠道 + 平台模型 + 上游模型 + 进货价')">＋ 新增映射</button>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>渠道</th><th>平台模型</th><th>上游模型</th><th class="num">输入进货价</th><th class="num">输出进货价</th><th>状态</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><b>DeepSeek-官方</b></td><td class="model">deepseek-chat</td><td class="mono muted" style="font-size:12px">deepseek-chat</td><td class="num">2.000000</td><td class="num">4.000000</td><td><span class="tag ok">启用</span></td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)" onclick="toast('效果图：DELETE 移除映射；需保留历史时改 enabled=false')">移除</button></td></tr>
+            <tr><td><b>Moonshot-代理A</b></td><td class="model">kimi-k2</td><td class="mono muted" style="font-size:12px">kimi-k2-0905</td><td class="num">4.000000</td><td class="num">8.000000</td><td><span class="tag ok">启用</span></td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">移除</button></td></tr>
+            <tr><td><b>豆包-备用</b></td><td class="model">doubao-pro-32k</td><td class="mono muted" style="font-size:12px">doubao-pro-32k</td><td class="num">1.200000</td><td class="num">2.400000</td><td><span class="tag gray">已停用</span></td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--primary-2)" onclick="toast('效果图：enabled=true 恢复映射')">启用</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint mt8">删除保护：有 usage_logs 引用时禁止删除，只能禁用（disabled）。渠道 Key 加密存储，编辑时只允许覆盖不可读取。</p>
+  </section>
+
+  <!-- ============ 模型管理 ============ -->
+  <section data-page="models" data-title="模型管理" data-crumb="资源 / 模型管理">
+    <div class="page-h flex">
+      <div class="grow"><h2>模型管理</h2><p>平台模型总览：聚合 token 单价（元/百万 token 用量）、在售状态、提供渠道与供应商、上游映射</p></div>
+      <button class="btn primary" onclick="toast('效果图：创建模型 = 建价格行；渠道映射与进货价在「渠道」页卡片维护')">＋ 新建模型</button>
+    </div>
+
+    <div class="alert warn mb16"><span>⚠️</span><div><b>2 个模型不满足 ≥2 供应商要求</b>：kimi-k2（1 渠道）、glm-4-air（1 渠道）——标黄待处理。</div></div>
+
+    <div class="card">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>模型</th><th class="num">输入 token 单价</th><th class="num">输出 token 单价</th><th>在售渠道 / 供应商</th><th>上游映射</th><th>状态</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td class="model">deepseek-chat</td><td class="num">4.000000</td><td class="num">8.000000</td>
+              <td><span class="tag ok">2 渠道 · 2 供应商</span><div class="hint">DeepSeek ×2</div></td>
+              <td class="mono muted" style="font-size:12px">deepseek-chat → deepseek-chat</td>
+              <td><span class="tag ok">在售</span></td>
+              <td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)" onclick="toast('效果图：有渠道引用/用量时禁删，只能下架')">下架</button></td></tr>
+            <tr><td class="model">qwen-max</td><td class="num">4.800000</td><td class="num">9.600000</td>
+              <td><span class="tag ok">2 渠道 · 2 供应商</span><div class="hint">通义 ×2</div></td>
+              <td class="mono muted" style="font-size:12px">qwen-max → qwen-max-2025</td>
+              <td><span class="tag ok">在售</span></td>
+              <td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">下架</button></td></tr>
+            <tr style="background:rgba(251,191,36,.06)"><td class="model">kimi-k2</td><td class="num">6.000000</td><td class="num">12.000000</td>
+              <td><span class="tag warn">1 渠道 · 1 供应商</span><div class="hint acc">⚠ 单渠道在售</div></td>
+              <td class="mono muted" style="font-size:12px">kimi-k2 → kimi-k2-0905</td>
+              <td><span class="tag ok">在售</span></td>
+              <td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">下架</button></td></tr>
+            <tr style="background:rgba(251,191,36,.06)"><td class="model">glm-4-air</td><td class="num">1.200000</td><td class="num">1.200000</td>
+              <td><span class="tag warn">1 渠道 · 1 供应商</span><div class="hint acc">⚠ 单渠道在售</div></td>
+              <td class="mono muted" style="font-size:12px">glm-4-air → glm-4-air</td>
+              <td><span class="tag ok">在售</span></td>
+              <td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">下架</button></td></tr>
+            <tr><td class="model">doubao-pro-32k</td><td class="num">2.400000</td><td class="num">4.800000</td>
+              <td class="muted">2 渠道（已停用）</td>
+              <td class="mono muted" style="font-size:12px">doubao-pro-32k → doubao-pro-32k</td>
+              <td><span class="tag gray">下架</span></td>
+              <td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--primary-2)">上架</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 定价与倍率 ============ -->
+  <section data-page="prices" data-title="定价与倍率" data-crumb="资源 / 定价与倍率">
+    <div class="page-h">
+      <h2>定价与时段倍率</h2>
+      <p>销售价按模型、进货价按渠道；保存时校验售价 ≥ 全部在售渠道进货价最大值</p>
+    </div>
+
+    <div class="card mb16">
+      <div class="card-h"><h3>销售价</h3><span class="card-sub">单价单位：元 / 百万 token 用量 · 灰字 = 1 元可用 token（百万） · 进货价取最高渠道，毛利率按最坏口径</span><div class="grow"></div>
+        <button class="btn sm" onclick="toast('效果图：JSON 批量导入，含进货价校验')">JSON 导入</button>
+        <button class="btn sm primary" onclick="toast('效果图：校验失败会列出低于进货价的模型')">保存修改</button>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>模型</th><th class="num">进货 token 单价（最高渠道）</th><th class="num">输入 token 单价</th><th class="num">输出 token 单价</th><th class="num">毛利率</th></tr></thead>
+          <tbody>
+            <tr><td class="model">deepseek-chat</td><td class="num muted">2.000000 / 4.000000<div class="hint">1 元 ≈ 0.500M / 0.250M</div></td><td class="num"><input class="input mono right" style="width:130px;height:30px;text-align:right" value="4.000000"><div class="hint">1 元 ≈ 0.250M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="8.000000"><div class="hint">1 元 ≈ 0.125M</div></td><td class="num pos">50.0%</td></tr>
+            <tr><td class="model">qwen-max</td><td class="num muted">2.400000 / 4.800000<div class="hint">1 元 ≈ 0.417M / 0.208M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="4.800000"><div class="hint">1 元 ≈ 0.208M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="9.600000"><div class="hint">1 元 ≈ 0.104M</div></td><td class="num pos">50.0%</td></tr>
+            <tr><td class="model">kimi-k2</td><td class="num muted">4.000000 / 8.000000<div class="hint">1 元 ≈ 0.250M / 0.125M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="6.000000"><div class="hint">1 元 ≈ 0.167M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="12.000000"><div class="hint">1 元 ≈ 0.083M</div></td><td class="num pos">33.3%</td></tr>
+            <tr><td class="model">glm-4-air</td><td class="num muted">0.600000 / 0.600000<div class="hint">1 元 ≈ 1.667M / 1.667M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="1.200000"><div class="hint">1 元 ≈ 0.833M</div></td><td class="num"><input class="input mono" style="width:130px;height:30px;text-align:right" value="1.200000"><div class="hint">1 元 ≈ 0.833M</div></td><td class="num pos">50.0%</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-h"><h3>时段倍率规则</h3><span class="card-sub">特定模型 × 特定时段 token 翻倍 · 同模型时段不允许重叠</span><div class="grow"></div>
+        <button class="btn sm primary" onclick="toast('效果图：保存时做重叠校验，倍率限 ≥1')">＋ 新建规则</button>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>模型</th><th>每日时段</th><th>星期</th><th>生效日期</th><th class="num">销售倍率</th><th class="num">进货倍率</th><th>状态</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td class="model">deepseek-reasoner</td><td class="mono">23:00–02:00 <span class="acc">（跨零点）</span></td><td>每天</td><td class="muted">不限</td><td class="num acc">×2.00</td><td class="num">×1.00</td><td><span class="tag ok">生效中</span></td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link">停用</button></td></tr>
+            <tr><td class="model">qwen-max</td><td class="mono">23:00–02:00 <span class="acc">（跨零点）</span></td><td>每天</td><td class="muted">不限</td><td class="num acc">×2.00</td><td class="num">×1.00</td><td><span class="tag ok">生效中</span></td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link">停用</button></td></tr>
+            <tr><td class="model">deepseek-chat</td><td class="mono">19:00–23:00</td><td>周五 / 六</td><td class="mono">10-01 ~ 10-31</td><td class="num acc">×1.50</td><td class="num">×1.00</td><td><span class="tag info">活动期</span></td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link">停用</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint mt8">规则存 Redis（TTL 30s，保存时主动失效），多实例一致；请求到达时判定归属时段，流式不中途重算；历史结算已固化 price_multiplier，改规则不影响历史。</p>
+  </section>
+
+  <!-- ============ 用户 ============ -->
+  <section data-page="users" data-title="用户" data-crumb="客户 / 用户">
+    <div class="page-h flex">
+      <div class="grow"><h2>用户管理</h2><p>审核 / 禁用 / 改余额（adjust 流水留痕）/ 踢出会话 / 代开户</p></div>
+      <button class="btn primary" onclick="toast('效果图：代开户 = 创建用户默认 active + 代签 Key 一键复制交付')">＋ 代开户</button>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <input class="input search" placeholder="搜索用户名 / 用户 ID…">
+        <select class="select"><option>全部状态</option><option>待审核</option><option>正常</option><option>已禁用</option></select>
+        <select class="select"><option>全部角色</option><option>user</option><option>admin</option></select>
+        <div class="grow"></div><span class="hint">共 328 用户</span>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>用户</th><th>角色</th><th>状态</th><th class="num">余额</th><th class="num">今日消费</th><th class="num">密钥</th><th>注册方式</th><th>最近登录</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><b>Quincy</b><div class="hint mono">ID 1024 · 09-28</div></td><td>user</td><td><span class="tag ok">正常</span></td><td class="num">¥128.400000</td><td class="num">¥14.63</td><td class="num">3</td><td>邀请码 · admin</td><td class="mono">14:20</td><td class="right nowrap"><button class="btn link">详情</button><button class="btn link" onclick="toast('效果图：改余额弹窗 → adjust 流水 + 审计留痕')">改余额</button><button class="btn link">踢出</button></td></tr>
+            <tr><td><b>zhang_dev</b><div class="hint mono">ID 1031 · 10-02</div></td><td>user</td><td><span class="tag ok">正常</span></td><td class="num">¥56.240000</td><td class="num">¥8.21</td><td class="num">1</td><td>邀请码 · admin</td><td class="mono">13:58</td><td class="right nowrap"><button class="btn link">详情</button><button class="btn link">改余额</button><button class="btn link" style="color:var(--danger)">禁用</button></td></tr>
+            <tr><td><b>newuser_0932</b><div class="hint mono">ID 1047 · 10-05</div></td><td>user</td><td><span class="tag warn">待审核</span></td><td class="num">0.000000</td><td class="num">0.00</td><td class="num">0</td><td>开放注册</td><td class="muted">—</td><td class="right nowrap"><button class="btn link" style="color:var(--primary-2)" onclick="toast('效果图：通过 → active / 拒绝')">通过</button><button class="btn link" style="color:var(--danger)">拒绝</button></td></tr>
+            <tr><td><b>spammer88</b><div class="hint mono">ID 1039 · 10-04</div></td><td>user</td><td><span class="tag bad">已禁用</span></td><td class="num">0.000000</td><td class="num">0.00</td><td class="num">5</td><td>开放注册</td><td class="mono">10-04</td><td class="right nowrap"><button class="btn link">详情</button><button class="btn link" style="color:var(--primary-2)">解禁</button></td></tr>
+            <tr><td><b>admin</b><div class="hint mono">ID 1 · 09-20</div></td><td><span class="tag info plain">admin</span></td><td><span class="tag ok">正常</span></td><td class="num">—</td><td class="num">—</td><td class="num">1</td><td>seed 初始化</td><td class="mono">09:02</td><td class="right muted">—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pager"><button class="pg">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg">3</button><button class="pg">›</button></div>
+    </div>
+  </section>
+
+  <!-- ============ 充值订单 ============ -->
+  <section data-page="orders" data-title="充值订单" data-crumb="客户 / 充值订单">
+    <div class="page-h">
+      <h2>充值订单</h2>
+      <p>核对转账凭证后确认入账（同事务：orders.confirmed + balance += amount + 流水）</p>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <select class="select"><option>待确认</option><option>全部</option><option>已确认</option><option>已拒绝</option></select>
+        <input class="input search" placeholder="搜索订单号 / 用户…">
+        <div class="grow"></div><span class="hint">待确认 2 笔</span>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>凭证</th><th>订单号</th><th>用户</th><th class="num">金额</th><th>备注</th><th>提交时间</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr>
+              <td><div class="proof" onclick="toast('效果图：点击放大核对凭证')">查看凭证</div></td>
+              <td class="mono">20261006143208a1f2</td><td><b>Quincy</b><div class="hint mono">ID 1024</div></td>
+              <td class="num"><b>¥200.00</b></td><td class="muted">尾号 6688</td><td class="mono">10-06 14:32</td>
+              <td class="right nowrap">
+                <button class="btn sm primary" onclick="toast('效果图：confirm → 同事务入账 + 审计留痕')">确认</button>
+                <button class="btn sm danger" onclick="toast('效果图：reject → 填写原因')">拒绝</button>
+              </td>
+            </tr>
+            <tr>
+              <td><div class="proof" onclick="toast('效果图：点击放大核对凭证')">查看凭证</div></td>
+              <td class="mono">20261006110944e2b6</td><td><b>zhang_dev</b><div class="hint mono">ID 1031</div></td>
+              <td class="num"><b>¥500.00</b></td><td class="muted">张*3 / 招行</td><td class="mono">10-06 11:09</td>
+              <td class="right nowrap">
+                <button class="btn sm primary" onclick="toast('效果图：confirm → 同事务入账 + 审计留痕')">确认</button>
+                <button class="btn sm danger" onclick="toast('效果图：reject → 填写原因')">拒绝</button>
+              </td>
+            </tr>
+            <tr class="muted">
+              <td><div class="proof">已核对</div></td>
+              <td class="mono">20261002093015b3e7</td><td><b>Quincy</b></td>
+              <td class="num">¥500.00</td><td class="muted">—</td><td class="mono">10-02 09:30</td>
+              <td class="right"><span class="tag ok">已确认</span> <span class="hint mono">by admin 09:35</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint mt8">幂等确认：WHERE status='pending' 原子更新，重复点击不重复入账；pending 超 24h 由定时任务自动关闭。</p>
+  </section>
+
+  <!-- ============ 邀请码 ============ -->
+  <section data-page="invites" data-title="邀请码" data-crumb="客户 / 邀请码">
+    <div class="page-h flex">
+      <div class="grow"><h2>邀请码</h2><p>消费为单条原子 UPDATE（used_count &lt; max_uses），防并发超用</p></div>
+      <button class="btn primary" onclick="toast('效果图：批量生成 10 个，一次性展示/导出')">批量生成</button>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>邀请码</th><th class="num">上限</th><th class="num">已用</th><th>状态</th><th>创建</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td class="mono"><b>A7K2P9</b> <button class="btn link" onclick="toast('已复制（效果图）')">复制</button></td><td class="num">50</td><td class="num">37</td><td><span class="tag ok">有效</span></td><td class="muted">admin · 09-20</td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">停用</button></td></tr>
+            <tr><td class="mono"><b>M3X8QW</b> <button class="btn link" onclick="toast('已复制（效果图）')">复制</button></td><td class="num">10</td><td class="num">10</td><td><span class="tag gray">已用完</span></td><td class="muted">admin · 09-28</td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">停用</button></td></tr>
+            <tr><td class="mono"><b>Z9V4LT</b> <button class="btn link" onclick="toast('已复制（效果图）')">复制</button></td><td class="num">100</td><td class="num">5</td><td><span class="tag ok">有效</span></td><td class="muted">admin · 10-01</td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">停用</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 公告 ============ -->
+  <section data-page="announcements" data-title="公告" data-crumb="系统 / 公告">
+    <div class="page-h flex">
+      <div class="grow"><h2>公告管理</h2><p>发布于用户端公告页；重要级别会同步为站内提示条</p></div>
+      <button class="btn primary" onclick="toast('效果图：富文本编辑 + 级别选择')">发布公告</button>
+    </div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>标题</th><th>级别</th><th>状态</th><th>发布时间</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><b>10 月 15 日 qwen-max 销售价调整通知</b></td><td><span class="tag warn plain">重要</span></td><td><span class="tag ok">已发布</span></td><td class="mono">10-05 10:00</td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">下线</button></td></tr>
+            <tr><td><b>新增 Moonshot kimi-k2 模型</b></td><td><span class="tag info plain">通知</span></td><td><span class="tag ok">已发布</span></td><td class="mono">10-02 14:30</td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">下线</button></td></tr>
+            <tr><td><b>平台上线</b></td><td><span class="tag gray plain">普通</span></td><td><span class="tag ok">已发布</span></td><td class="mono">09-20 09:00</td><td class="right nowrap"><button class="btn link">编辑</button><button class="btn link" style="color:var(--danger)">下线</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 统计报表 ============ -->
+  <section data-page="stats" data-title="统计报表" data-crumb="数据 / 统计报表">
+    <div class="page-h flex">
+      <div class="grow"><h2>统计报表</h2><p>收入 = 销售额（含倍率），成本 = 渠道进货价逐笔固化，利润 = 两者之差</p></div>
+      <input class="input mono" style="width:150px" value="2026-10-06">
+      <button class="btn" onclick="toast('效果图：导出当日明细 CSV')">导出 CSV</button>
+    </div>
+
+    <div class="stats s3 mb16">
+      <div class="stat"><div class="lb"><span>区间收入</span></div><div class="v">¥1,284.51</div><div class="delta pos">42,809 次调用</div></div>
+      <div class="stat i"><div class="lb"><span>区间成本</span></div><div class="v">¥898.31</div><div class="delta muted">6 家供应商 · 8 渠道</div></div>
+      <div class="stat a"><div class="lb"><span>区间利润</span></div><div class="v">¥386.20</div><div class="delta pos">毛利率 30.1%</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-h">
+        <div class="tabs" style="border:none;padding:0">
+          <div class="t on">按模型</div><div class="t">按供应商</div><div class="t">按渠道</div><div class="t">按用户</div><div class="t">按 Key</div>
+        </div>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>模型</th><th class="num">调用</th><th class="num">输入 tokens</th><th class="num">输出 tokens</th><th class="num">收入</th><th class="num">成本</th><th class="num">利润</th><th class="num">毛利率</th></tr></thead>
+          <tbody>
+            <tr><td class="model">deepseek-chat</td><td class="num">28,410</td><td class="num">41.2M</td><td class="num">9.8M</td><td class="num">¥748.20</td><td class="num">¥374.10</td><td class="num pos">¥374.10</td><td class="num pos">50.0%</td></tr>
+            <tr><td class="model">qwen-max</td><td class="num">8,122</td><td class="num">12.4M</td><td class="num">3.1M</td><td class="num">¥312.44</td><td class="num">¥301.02</td><td class="num pos">¥11.42</td><td class="num acc">3.7%</td></tr>
+            <tr><td class="model">kimi-k2</td><td class="num">3,904</td><td class="num">6.2M</td><td class="num">1.4M</td><td class="num">¥148.60</td><td class="num">¥99.07</td><td class="num pos">¥49.53</td><td class="num pos">33.3%</td></tr>
+            <tr><td class="model">glm-4-air</td><td class="num">2,373</td><td class="num">3.9M</td><td class="num">0.6M</td><td class="num">¥75.27</td><td class="num">¥37.64</td><td class="num pos">¥37.63</td><td class="num pos">50.0%</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint mt8">qwen-max 毛利率 3.7% 偏低（晚高峰进货价同步上调），建议上调销售价或调整倍率规则。</p>
+  </section>
+
+  <!-- ============ 调用检索 ============ -->
+  <section data-page="requests" data-title="调用检索" data-crumb="数据 / 调用检索">
+    <div class="page-h">
+      <h2>调用检索</h2>
+      <p>平台模型 ↔ 上游模型对照 · 渠道尝试轨迹 · 结算状态（排查扣费与上游故障）</p>
+    </div>
+
+    <div class="card mb16">
+      <div class="toolbar">
+        <input class="input search" placeholder="request_id / Key / 用户…" style="min-width:300px">
+        <select class="select"><option>全部模型</option><option>deepseek-chat</option><option>qwen-max</option></select>
+        <select class="select"><option>全部供应商</option><option>DeepSeek</option><option>Moonshot</option></select>
+        <select class="select"><option>全部状态</option><option>成功</option><option>失败</option><option>结算失败</option></select>
+        <button class="btn sm primary">查询</button>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>时间</th><th>request_id</th><th>用户 / Key</th><th>平台模型</th><th>上游模型</th><th>供应商 / 渠道</th><th class="num">Tokens</th><th class="num">费用</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr style="background:rgba(34,211,238,.05)"><td class="mono">14:31:55</td><td class="mono">req_7c1d9a…</td><td>Quincy<div class="hint mono">sk-7f3a…</div></td>
+              <td class="model">deepseek-chat</td><td class="mono muted">deepseek-chat</td><td>DeepSeek<div class="hint">DeepSeek-官方</div></td>
+              <td class="num">8,932</td><td class="num">¥0.024100</td><td><span class="tag ok">成功</span></td></tr>
+            <tr><td class="mono">14:30:12</td><td class="mono">req_5a90f2…</td><td>zhang_dev<div class="hint mono">sk-91c0…</div></td>
+              <td class="model">qwen-max</td><td class="mono muted">qwen-max-2025</td><td>通义千问<div class="hint">通义-官方</div></td>
+              <td class="num">1,024</td><td class="num">¥0.012000</td><td><span class="tag bad">失败</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="grid2 wide-l">
+      <div class="card">
+        <div class="card-h"><h3>渠道尝试轨迹</h3><span class="card-sub mono">req_5a90f2… · X-Request-Id 全链路</span></div>
+        <div class="card-b">
+          <div class="track">
+            <div class="step bad"><span class="no">1</span><div class="grow">
+              <b>通义-官方</b> <span class="tag bad" style="margin-left:6px">失败</span>
+              <div class="hint mono">qwen-max → qwen-max-2025 · HTTP 500 · upstream_error · 312ms</div>
+            </div></div>
+            <div class="step bad"><span class="no">2</span><div class="grow">
+              <b>通义-备用</b> <span class="tag bad" style="margin-left:6px">失败</span>
+              <div class="hint mono">qwen-max → qwen-max-2025 · 超时 timeout_ms=30000 · 30,004ms</div>
+            </div></div>
+            <div class="step"><span class="no">3</span><div class="grow">
+              <b>已跳过 2 个渠道</b>
+              <div class="hint">非流式最多试 3 个渠道；其余渠道被熔断过滤</div>
+            </div></div>
+          </div>
+          <div class="alert bad mt16"><span>●</span><div>全部渠道失败 → 对客 502 <span class="mono">upstream_error</span>；<b>cost=0 不扣款</b>，settlement 置空，失败计入熔断器。</div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h3>计费明细</h3></div>
+        <div class="card-b">
+          <dl class="kv">
+            <dt>平台模型</dt><dd>deepseek-chat</dd>
+            <dt>上游模型</dt><dd>deepseek-chat</dd>
+            <dt>供应商</dt><dd>deepseek / openaicompat</dd>
+            <dt>渠道</dt><dd>DeepSeek-官方</dd>
+            <dt>输入 / 输出</dt><dd>7,214 + 1,718 tokens</dd>
+            <dt>计费倍率</dt><dd>×1.00（到达时点）</dd>
+            <dt>售价</dt><dd>4.000000 / 8.000000</dd>
+            <dt>进货价</dt><dd>2.000000 / 4.000000</dd>
+            <dt>费用 cost</dt><dd class="pos">¥0.024100</dd>
+            <dt>成本 upstream</dt><dd>¥0.012050</dd>
+            <dt>利润 profit</dt><dd class="pos">¥0.012050</dd>
+            <dt>结算</dt><dd><span class="tag ok">settled</span></dd>
+            <dt>客户端 IP</dt><dd>203.0.113.7</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 告警 ============ -->
+  <section data-page="alerts" data-title="告警" data-crumb="运营 / 告警">
+    <div class="page-h">
+      <h2>告警</h2>
+      <p>巡检 / 结算失败 / 上游余额同源写入；同类告警已有 open 记录不重复插入；恢复自动 resolved</p>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <select class="select"><option>未处理</option><option>全部</option><option>已恢复</option></select>
+        <select class="select"><option>全部级别</option><option>critical</option><option>warning</option><option>info</option></select>
+        <select class="select"><option>全部来源</option><option>渠道</option><option>供应商</option><option>结算</option><option>系统</option></select>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>级别</th><th>来源</th><th>内容</th><th>首次</th><th>最近</th><th>状态</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td><span class="tag bad">critical</span></td><td>渠道 · 豆包-备用</td><td>连续失败 12 次，熔断已打开（含上游 401 余额耗尽迹象）</td><td class="mono">14:05</td><td class="mono">14:31</td><td><span class="tag warn">open</span></td><td class="right nowrap"><button class="btn link" onclick="toast('效果图：确认后手动 resolve，处理记录写审计')">确认处理</button><button class="btn link" onclick="toast('效果图：跳转渠道管理')">查看渠道</button></td></tr>
+            <tr><td><span class="tag warn">warning</span></td><td>结算</td><td>3 笔请求扣款失败，共 ¥1.82 待追缴</td><td class="mono">13:47</td><td class="mono">13:47</td><td><span class="tag warn">open</span></td><td class="right nowrap"><button class="btn link">确认处理</button><a class="btn link" href="#/settlements">欠费列表</a></td></tr>
+            <tr><td><span class="tag warn">warning</span></td><td>供应商 · Moonshot</td><td>上游余额 ¥42.60 低于阈值 ¥50.00</td><td class="mono">12:10</td><td class="mono">14:00</td><td><span class="tag warn">open</span></td><td class="right nowrap"><button class="btn link">确认处理</button><a class="btn link" href="#/providers">供应商</a></td></tr>
+            <tr class="muted"><td><span class="tag gray">resolved</span></td><td>渠道 · 智谱-官方</td><td>失败率 >50%，已 auto_disabled，探测恢复后自动回 enabled</td><td class="mono">09:12</td><td class="mono">09:26</td><td><span class="tag ok">resolved</span></td><td class="right muted">09:26 自动恢复</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 欠费列表 ============ -->
+  <section data-page="settlements" data-title="欠费列表" data-crumb="运营 / 欠费列表">
+    <div class="page-h">
+      <h2>欠费列表（结算失败追缴）</h2>
+      <p>流式已发出、扣款失败的请求：balance 保持不为负，标记 settlement=failed 在此追缴</p>
+    </div>
+    <div class="alert bad mb16"><span>●</span><div><b>3 笔待处理 · 合计 ¥1.820000</b> —— 通过用户详情「改余额」扣回（type=adjust，remark 注明追缴原因），处理后此处自动清零。</div></div>
+    <div class="card">
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>时间</th><th>request_id</th><th>用户</th><th>模型</th><th class="num">应扣</th><th class="num">当时余额</th><th>原因</th><th class="right">操作</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">10-06 13:47</td><td class="mono">req_9c21…</td><td><b>zhang_dev</b><div class="hint mono">ID 1031</div></td><td class="model">deepseek-reasoner</td><td class="num neg">¥0.842000</td><td class="num">¥0.000000</td><td class="muted">流式并发超余额</td><td class="right nowrap"><button class="btn sm primary" onclick="toast('效果图：生成 adjust 扣款流水 + 审计 + 标记已追缴')">追缴</button><button class="btn link" onclick="toast('效果图：标记豁免需填写理由并审计')">豁免</button></td></tr>
+            <tr><td class="mono">10-06 13:44</td><td class="mono">req_6b80…</td><td><b>zhang_dev</b><div class="hint mono">ID 1031</div></td><td class="model">deepseek-reasoner</td><td class="num neg">¥0.611000</td><td class="num">¥0.000000</td><td class="muted">流式并发超余额</td><td class="right nowrap"><button class="btn sm primary" onclick="toast('效果图：生成 adjust 扣款流水 + 审计')">追缴</button><button class="btn link">豁免</button></td></tr>
+            <tr><td class="mono">10-06 11:58</td><td class="mono">req_3f47…</td><td><b>Quincy</b><div class="hint mono">ID 1024</div></td><td class="model">qwen-max</td><td class="num neg">¥0.367000</td><td class="num">¥0.114000</td><td class="muted">时段倍率抬高实际成本</td><td class="right nowrap"><button class="btn sm primary" onclick="toast('效果图：生成 adjust 扣款流水 + 审计')">追缴</button><button class="btn link">豁免</button></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint mt8">风险联动：用户被标记欠费期间可限制其新请求（settings 开关），管理员追缴后恢复。</p>
+  </section>
+
+  <!-- ============ 设置 ============ -->
+  <section data-page="settings" data-title="系统设置" data-crumb="系统 / 设置">
+    <div class="page-h">
+      <h2>系统设置</h2>
+      <p>全部变更写 audit_logs（含前后值）</p>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><h3>站点与注册</h3></div>
+        <div class="card-b">
+          <div class="field"><label>站点名称</label><input class="input" value="ai-api-hub"></div>
+          <div class="field"><label>注册开关</label>
+            <select class="select"><option>开放（邀请码/审核并存）</option><option>仅邀请码</option><option>关闭（403 register_closed）</option></select>
+          </div>
+          <div class="field"><label>协议版本</label><input class="input" value="2026-09-20 v1"></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>限流默认值</h3><span class="card-sub">新 Key 的 NULL 项回退到此</span></div>
+        <div class="card-b">
+          <div class="grid2">
+            <div class="field"><label>速率（req/min）</label><input class="input mono" value="60"></div>
+            <div class="field"><label>并发上限</label><input class="input mono" value="5"></div>
+            <div class="field"><label>登录失败锁定（次/分钟）</label><input class="input mono" value="5 / 15"></div>
+            <div class="field"><label>非流式最大重试渠道</label><input class="input mono" value="3"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>告警阈值</h3></div>
+        <div class="card-b">
+          <div class="grid2">
+            <div class="field"><label>用户低余额告警（元）</label><input class="input mono" value="10.00"></div>
+            <div class="field"><label>上游余额告警（元）</label><input class="input mono" value="50.00"></div>
+            <div class="field"><label>渠道失败率阈值</label><input class="input mono" value="50% / 5min"></div>
+            <div class="field"><label>巡检样本下限</label><input class="input mono" value="10"></div>
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>安全</h3></div>
+        <div class="card-b">
+          <div class="field"><label>管理接口 IP 白名单（CIDR，留空 = 不限）</label><input class="input mono" value="203.0.113.0/24"></div>
+          <div class="field"><label>告警 Webhook（飞书/企微机器人）</label><input class="input mono" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/…"></div>
+          <div class="field"><label>欠费用户是否禁止新请求</label><select class="select"><option>禁止（默认）</option><option>放行</option></select></div>
+          <button class="btn primary" onclick="toast('效果图：保存 → 逐项写审计（前后值）')">保存全部设置</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 审计日志 ============ -->
+  <section data-page="audit" data-title="审计日志" data-crumb="数据 / 审计日志">
+    <div class="page-h">
+      <h2>审计日志</h2>
+      <p>管理操作全部留痕（detail 记变更前后值）· 只增不删 · 保留 ≥ 6 个月</p>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <input class="input search" placeholder="按管理员 / 动作 / 目标筛选…">
+        <select class="select"><option>全部动作</option><option>balance.adjust</option><option>price.update</option><option>channel.update</option><option>order.confirm</option><option>user.disable</option><option>admin.login</option></select>
+        <select class="select"><option>近 7 天</option><option>近 30 天</option></select>
+      </div>
+      <div class="tbl-wrap">
+        <table class="tbl">
+          <thead><tr><th>时间</th><th>管理员</th><th>动作</th><th>目标</th><th>变更详情（前后值）</th><th>IP</th></tr></thead>
+          <tbody>
+            <tr><td class="mono">14:12:08</td><td>admin</td><td><span class="tag info plain mono">order.confirm</span></td><td class="mono">orders #2026…b3e7</td><td class="mono" style="font-size:12px">status: pending → confirmed · balance: 156.24 → 656.24</td><td class="mono">203.0.113.9</td></tr>
+            <tr><td class="mono">13:50:41</td><td>admin</td><td><span class="tag warn plain mono">price.update</span></td><td class="mono">model_prices qwen-max</td><td class="mono" style="font-size:12px">input_sale: 4.800000 → 5.200000 · output_sale: 9.600000 → 10.400000</td><td class="mono">203.0.113.9</td></tr>
+            <tr><td class="mono">13:22:15</td><td>admin</td><td><span class="tag bad plain mono">balance.adjust</span></td><td class="mono">users #1031</td><td class="mono" style="font-size:12px">balance: 56.24 → 54.42 · remark: 追缴 req_9c21</td><td class="mono">203.0.113.9</td></tr>
+            <tr><td class="mono">11:04:33</td><td>admin</td><td><span class="tag gray plain mono">channel.update</span></td><td class="mono">channels #5</td><td class="mono" style="font-size:12px">weight: 100 → 80 · timeout_ms: 30000 → 20000</td><td class="mono">203.0.113.9</td></tr>
+            <tr><td class="mono">09:02:10</td><td>admin</td><td><span class="tag ok plain mono">admin.login</span></td><td class="mono">—</td><td class="mono" style="font-size:12px">—</td><td class="mono">203.0.113.9</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="pager"><button class="pg">‹</button><button class="pg on">1</button><button class="pg">2</button><button class="pg">›</button></div>
+    </div>
+  </section>
+
+  </main>
+</div>
+</div>
+
+<div id="toast"></div>
+
+<script>
+/* ---------- 路由 ---------- */
+const PAGES = ['dashboard','providers','channels','models','prices','users','orders','invites',
+               'announcements','stats','requests','alerts','settlements','settings','audit'];
+
+function render(){
+  const page = location.hash.replace('#/','') || 'dashboard';
+  const p = PAGES.includes(page) ? page : 'dashboard';
+  let title = '', crumb = '';
+  document.querySelectorAll('[data-page]').forEach(s => {
+    const on = s.dataset.page === p;
+    s.classList.toggle('active', on);
+    if (on) { title = s.dataset.title; crumb = s.dataset.crumb; }
+  });
+  document.querySelectorAll('[data-link]').forEach(a => a.classList.toggle('on', a.dataset.link === p));
+  document.getElementById('t-title').textContent = title;
+  document.getElementById('t-crumb').textContent = crumb;
+  window.scrollTo(0,0);
+}
+window.addEventListener('hashchange', render);
+render();
+
+/* ---------- Toast ---------- */
+let _th;
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(_th); _th = setTimeout(()=>t.classList.remove('show'), 2600);
+}
+</script>
+</body>
+</html>

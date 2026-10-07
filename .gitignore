@@ -9,6 +9,7 @@
 # env & secrets
 .env
 .env.local
+/deploy/.env
 
 # ide / os
 .idea/
@@ -21,3 +22,6 @@
 
 # superpowers brainstorm
 .superpowers/
+
+# browser automation artifacts
+/.playwright-mcp/

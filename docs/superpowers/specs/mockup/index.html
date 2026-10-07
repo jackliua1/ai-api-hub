@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ai-api-hub · 效果图与风格总览</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css?v=2">
+</head>
+<body>
+
+<!-- ============ HERO ============ -->
+<header class="hero">
+  <div class="tagline">ai-api-hub · ui mockup</div>
+  <h1>国内 AI 供应商聚合转售平台<br><em>全套页面效果图</em></h1>
+  <p>风格方向「深空 · 霓青」——深空蓝黑画布 + 网格纹理，霓青主操作色（发光描边 / 辉光按钮 / 辉光数字）、琥珀强调色（金额 / 时段倍率 / 警示），
+     玻璃卡片 + HUD 角标 + 霓虹状态标签，数据大屏质感。实现版为 Vue3 + Element Plus，本色板将映射到 EP 主题变量（暗色模式）。</p>
+  <div class="cta">
+    <a class="btn primary lg" href="user.html">打开用户端效果图（11 页）→</a>
+    <a class="btn ghost lg" href="admin.html">打开管理端效果图（15 页）→</a>
+  </div>
+</header>
+
+<div class="wrap">
+
+  <!-- ============ 色板 ============ -->
+  <section class="sect">
+    <h3>01 · 色板 Color Tokens</h3>
+    <div class="swatches">
+      <div class="sw"><div class="c" style="background:#22D3EE"></div><div class="m"><b>主色 霓青</b><span>--primary #22D3EE</span></div></div>
+      <div class="sw"><div class="c" style="background:#3B82F6"></div><div class="m"><b>渐变副色 蓝</b><span>#3B82F6</span></div></div>
+      <div class="sw"><div class="c" style="background:#FBBF24"></div><div class="m"><b>强调 琥珀</b><span>--accent #FBBF24</span></div></div>
+      <div class="sw"><div class="c" style="background:#FB7185"></div><div class="m"><b>危险</b><span>--danger #FB7185</span></div></div>
+      <div class="sw"><div class="c" style="background:#60A5FA"></div><div class="m"><b>信息 / 成本</b><span>--info #60A5FA</span></div></div>
+      <div class="sw"><div class="c" style="background:#34D399"></div><div class="m"><b>状态绿</b><span>--ok #34D399</span></div></div>
+      <div class="sw"><div class="c" style="background:#04070D"></div><div class="m"><b>深空</b><span>--ink #04070D</span></div></div>
+      <div class="sw"><div class="c" style="background:#070B12"></div><div class="m"><b>画布底</b><span>--bg #070B12</span></div></div>
+      <div class="sw"><div class="c" style="background:#0C1320;border-bottom:1px solid var(--line)"></div><div class="m"><b>卡片面</b><span>--surface #0C1320</span></div></div>
+      <div class="sw"><div class="c" style="background:rgba(34,211,238,.12)"></div><div class="m"><b>主色光底</b><span>--primary-3 · 12%</span></div></div>
+      <div class="sw"><div class="c" style="background:#D8E4F4"></div><div class="m"><b>正文</b><span>--text #D8E4F4</span></div></div>
+      <div class="sw"><div class="c" style="background:#1A2740"></div><div class="m"><b>描边</b><span>--line #1A2740</span></div></div>
+    </div>
+    <div class="alert info mt16"><span>💡</span><div>Element Plus 对照（暗色模式）：<code class="mono">--el-color-primary ← --primary</code>、<code class="mono">--el-color-warning ← --accent</code>、<code class="mono">--el-color-danger ← --danger</code>、<code class="mono">--el-bg-color-page ← --bg</code>、<code class="mono">--el-bg-color-overlay ← --surface</code>、圆角 <code class="mono">--el-border-radius-base ← 6px</code>。实现时一处变量覆盖即可全局生效。</div></div>
+  </section>
+
+  <!-- ============ 字体 ============ -->
+  <section class="sect">
+    <h3>02 · 字体 Typography</h3>
+    <div class="card"><div class="card-b">
+      <div class="type-row">
+        <div class="spec">Display / 页面大标题<br>21px · 700</div>
+        <div style="font-size:21px;font-weight:700">渠道与供应商健康总览</div>
+      </div>
+      <div class="type-row">
+        <div class="spec">正文 / MiSans 系统栈<br>14px · 400</div>
+        <div style="font-size:14px">客户用任意 OpenAI SDK 直接切换，按 token 用量实时扣费。</div>
+      </div>
+      <div class="type-row">
+        <div class="spec">数字 / Cascadia Mono 等宽<br>27px · 700 · tabular</div>
+        <div class="mono" style="font-size:27px;font-weight:700">¥ 1,284.509000 <span class="pos" style="font-size:15px">▲ 12.4%</span></div>
+      </div>
+      <div class="type-row" style="border:none">
+        <div class="spec">模型名 / 代码标签<br>Mono 13px · 600</div>
+        <div class="mono" style="font-size:13px;font-weight:600">deepseek-chat · qwen-max-2025 · glm-4-air</div>
+      </div>
+    </div></div>
+    <p class="hint">中文：MiSans → HarmonyOS Sans → 思源黑体 → 微软雅黑 系统栈（不加载外部字体，国内网络零依赖）；数字/模型名/key 强制等宽，保证表格列对齐。</p>
+  </section>
+
+  <!-- ============ 组件 ============ -->
+  <section class="sect">
+    <h3>03 · 组件 Components</h3>
+    <div class="comp-grid">
+      <div class="card">
+        <div class="card-h"><h3>按钮 Buttons</h3></div>
+        <div class="card-b">
+          <div class="flex" style="flex-wrap:wrap;gap:10px">
+            <button class="btn primary" onclick="toast('效果图演示：主操作按钮')">主要操作</button>
+            <button class="btn">次要操作</button>
+            <button class="btn danger">危险操作</button>
+            <button class="btn ghost">幽灵按钮</button>
+            <button class="btn sm">小按钮</button>
+            <button class="btn" disabled>禁用态</button>
+          </div>
+          <div class="flex mt16" style="flex-wrap:wrap;gap:10px">
+            <span class="tag ok">在售</span>
+            <span class="tag warn">单渠道警告</span>
+            <span class="tag bad">熔断中</span>
+            <span class="tag info">已确认</span>
+            <span class="tag gray">已下架</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h3>表单 Forms</h3></div>
+        <div class="card-b">
+          <div class="field">
+            <label>模型名（平台对客名）</label>
+            <input class="input mono" value="deepseek-chat">
+            <div class="hint">路由与计费以此名为键</div>
+          </div>
+          <div class="field">
+            <label>上游端点</label>
+            <input class="input mono" value="https://api.deepseek.com/v1">
+          </div>
+          <div class="check"><input type="checkbox" checked><span>启用该渠道模型映射（<b>enabled</b>）</span></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h3>统计卡 Stat</h3></div>
+        <div class="card-b">
+          <div class="stats s3">
+            <div class="stat"><div class="lb"><span>今日调用</span></div><div class="v">8,412</div><div class="delta pos">▲ 6.2% 较昨日</div></div>
+            <div class="stat a"><div class="lb"><span>今日利润</span></div><div class="v">¥386.20</div><div class="delta pos">▲ 11.1%</div></div>
+            <div class="stat d"><div class="lb"><span>失败率</span></div><div class="v">0.42<small>%</small></div><div class="delta neg">▲ 0.1pp</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h"><h3>表格 Table</h3><span class="card-sub">hover 高亮 · 数字等宽右对齐</span></div>
+        <div class="card-b flush">
+          <table class="tbl">
+            <thead><tr><th>模型</th><th>供应商</th><th class="num">进货价</th><th class="num">销售价</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr><td class="model">deepseek-chat</td><td>DeepSeek</td><td class="num">¥2.000000</td><td class="num">¥4.000000</td><td><span class="tag ok">在售</span></td></tr>
+              <tr><td class="model">qwen-max</td><td>通义千问</td><td class="num">¥2.400000</td><td class="num">¥4.800000</td><td><span class="tag ok">在售</span></td></tr>
+              <tr><td class="model">kimi-k2</td><td>Moonshot</td><td class="num">¥4.000000</td><td class="num">¥6.000000</td><td><span class="tag warn">单渠道</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <div class="card mt16">
+      <div class="card-h"><h3>提示条 / 状态语义</h3></div>
+      <div class="card-b" style="display:grid;gap:10px">
+        <div class="alert warn"><span>⚠️</span><div><b>单渠道在售警告</b>：模型 <span class="mono">kimi-k2</span> 仅 1 家供应商，故障转移不可用，请补充第二渠道。</div></div>
+        <div class="alert bad"><span>●</span><div><b>结算失败</b>：3 笔请求扣款失败进入欠费列表，请前往处理。</div></div>
+        <div class="alert ok"><span>✓</span><div><b>连通性测试通过</b>：DeepSeek-官方 · 延迟 <span class="mono">342ms</span></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 页面清单 ============ -->
+  <section class="sect">
+    <h3>04 · 页面清单 Pages（26 页）</h3>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><h3>用户端</h3><span class="card-sub">user.html · 顶部导航 · 暗色霓青顶栏</span></div>
+        <div class="card-b flush">
+          <table class="tbl">
+            <tbody>
+              <tr><td class="mono">/login</td><td>登录（左品牌区 + 右表单）</td></tr>
+              <tr><td class="mono">/register</td><td>注册（邀请码 + 协议勾选）</td></tr>
+              <tr><td class="mono">/console</td><td>控制台：余额 / 今日用量 / 低余额告警</td></tr>
+              <tr><td class="mono">/keys</td><td>密钥管理：签发 / 各项限额 / 吊销</td></tr>
+              <tr><td class="mono">/usage</td><td>用量趋势 + 请求明细</td></tr>
+              <tr><td class="mono">/prices</td><td>价格表（含时段倍率标记）</td></tr>
+              <tr><td class="mono">/orders</td><td>充值：创建订单 + 凭证上传</td></tr>
+              <tr><td class="mono">/transactions</td><td>余额流水</td></tr>
+              <tr><td class="mono">/announcements</td><td>公告</td></tr>
+              <tr><td class="mono">/docs</td><td>快速开始（交付 Key 直接发这页）</td></tr>
+              <tr><td class="mono">/profile</td><td>个人中心：改密码</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-h"><h3>管理端</h3><span class="card-sub">admin.html · 深空侧栏 + 暗色画布</span></div>
+        <div class="card-b flush">
+          <table class="tbl">
+            <tbody>
+              <tr><td class="mono">dashboard</td><td>今日概览 + 告警条 + 趋势</td></tr>
+              <tr><td class="mono">providers</td><td>供应商列表与详情</td></tr>
+              <tr><td class="mono">channels</td><td>渠道管理 + 健康状态 + 连通测试</td></tr>
+              <tr><td class="mono">models</td><td>模型总览（单渠道标黄）</td></tr>
+              <tr><td class="mono">prices</td><td>定价 + 时段倍率规则</td></tr>
+              <tr><td class="mono">users</td><td>用户管理 / 代开户 / 改余额</td></tr>
+              <tr><td class="mono">orders</td><td>充值确认（凭证核对）</td></tr>
+              <tr><td class="mono">invites</td><td>邀请码</td></tr>
+              <tr><td class="mono">announcements</td><td>公告管理</td></tr>
+              <tr><td class="mono">stats</td><td>统计报表（按模型/供应商/渠道/Key）</td></tr>
+              <tr><td class="mono">requests</td><td>调用检索（平台↔上游模型 + 尝试轨迹）</td></tr>
+              <tr><td class="mono">alerts</td><td>告警列表</td></tr>
+              <tr><td class="mono">settlements</td><td>欠费列表（结算失败追缴）</td></tr>
+              <tr><td class="mono">settings</td><td>系统设置</td></tr>
+              <tr><td class="mono">audit-logs</td><td>审计日志</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    ai-api-hub · 效果图 v2「深空 · 霓青」 · 2026-10-07 — 与设计文档 <span class="mono">docs/superpowers/specs/2026-10-06-ai-api-hub-design.md</span> §2.5 页面清单一一对应（纯静态演示数据，不接任何接口）
+  </footer>
+</div>
+
+<div id="toast"></div>
+<script>
+function toast(msg){
+  const t = document.getElementById('toast');
+  t.textContent = msg; t.classList.add('show');
+  clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove('show'), 2200);
+}
+</script>
+</body>
+</html>
