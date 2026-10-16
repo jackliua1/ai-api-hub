@@ -83,6 +83,16 @@ func resetSchema(t *testing.T, pool *pgxpool.Pool) {
 
 	ctx := context.Background()
 	stmts := []string{
+		// M2 tables first (they reference users/api_keys); CASCADE covers the
+		// usage_logs → transactions FK both ways.
+		"DROP TABLE IF EXISTS alerts CASCADE",
+		"DROP TABLE IF EXISTS audit_logs CASCADE",
+		"DROP TABLE IF EXISTS usage_logs CASCADE",
+		"DROP TABLE IF EXISTS price_rules CASCADE",
+		"DROP TABLE IF EXISTS channel_models CASCADE",
+		"DROP TABLE IF EXISTS model_prices CASCADE",
+		"DROP TABLE IF EXISTS channels CASCADE",
+		"DROP TABLE IF EXISTS providers CASCADE",
 		"DROP TABLE IF EXISTS transactions CASCADE",
 		"DROP TABLE IF EXISTS api_keys CASCADE",
 		"DROP TABLE IF EXISTS invites CASCADE",
@@ -134,8 +144,10 @@ func TestRunMigrationsTwiceSecondRunIsNoOp(t *testing.T) {
 		t.Fatalf("first RunMigrations: %v", err)
 	}
 	first := appliedVersions(t, pool)
-	if len(first) != 1 || first[0] != "0001_init" {
-		t.Fatalf("applied versions after first run = %v, want [0001_init]", first)
+	// Lexical order, one entry per applied file (0001_init + 0002_gateway_billing).
+	wantVersions := []string{"0001_init", "0002_gateway_billing"}
+	if !equalStrings(first, wantVersions) {
+		t.Fatalf("applied versions after first run = %v, want %v", first, wantVersions)
 	}
 
 	// The probe row proves the second run neither re-executes DDL nor resets
