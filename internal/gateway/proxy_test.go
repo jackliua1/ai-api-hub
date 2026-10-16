@@ -29,6 +29,7 @@ func candidateFor(srv *httptest.Server, id int64) repo.ChannelCandidate {
 	return repo.ChannelCandidate{
 		ChannelID:       id,
 		ProviderCode:    "openaicompat",
+		Adapter:         "openaicompat",
 		BaseURL:         srv.URL,
 		APIKeyEncrypted: "sealed",
 		UpstreamModel:   "upstream-model",

@@ -113,6 +113,19 @@ func (s *RedisArrearsStore) MarkArrears(ctx context.Context, uid int64) error {
 	return nil
 }
 
+// IsArrears reports whether the hard gate flag is set (the gateway
+// authentication chain reads it before any balance check, design 3.4).
+func (s *RedisArrearsStore) IsArrears(ctx context.Context, uid int64) (bool, error) {
+	if s.rdb == nil {
+		return false, errors.New("billing: arrears store needs a redis client")
+	}
+	n, err := s.rdb.Exists(ctx, arrearsKey(uid)).Result()
+	if err != nil {
+		return false, fmt.Errorf("billing: read arrears uid=%d: %w", uid, err)
+	}
+	return n > 0, nil
+}
+
 // Settler executes settlements.
 type Settler struct {
 	pool    *pgxpool.Pool

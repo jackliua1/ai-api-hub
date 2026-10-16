@@ -78,6 +78,65 @@ func Error(c *gin.Context, err error) {
 	c.JSON(e.HTTPStatus, envelope{Code: e.Code, Message: e.Message, Data: nil})
 }
 
+// OpenAIError is the single exit of the /v1 domain (design section 5.0
+// 域一): {"error":{"message","type","param","code"}} with the OpenAI HTTP
+// status. The message/type/code all come from the shared apperr table (plus
+// any WithOpenAICode specialization); handlers never build the envelope by
+// hand. Logging matches Error — every 4xx WARN, every 5xx ERROR, request id
+// attached, internal detail body-free.
+func OpenAIError(c *gin.Context, err error) {
+	e := apperr.From(err)
+	logError(c, e, err)
+	if c.Writer.Written() {
+		return
+	}
+	if e.Code == apperr.CodeRateLimited || e.Code == apperr.CodeKeyDailyQuota {
+		if c.Writer.Header().Get(HeaderRetryAfter) == "" {
+			c.Header(HeaderRetryAfter, strconv.Itoa(defaultRetryAfterSeconds))
+		}
+	}
+	c.JSON(e.HTTPStatus, gin.H{"error": gin.H{
+		"message": e.Message,
+		"type":    e.OpenAIType,
+		"param":   nil,
+		"code":    openAICodeOrNull(e.OpenAICode),
+	}})
+}
+
+// OpenAIErrorWithStatus is OpenAIError with an explicit status — the
+// pipeline sometimes collapses distinctions the code table keeps (e.g. 503
+// no_available_channel vs 502 upstream_error share one code).
+func OpenAIErrorWithStatus(c *gin.Context, status int, err error) {
+	e := apperr.From(err)
+	if status <= 0 {
+		status = e.HTTPStatus
+	}
+	logError(c, e, err)
+	if c.Writer.Written() {
+		return
+	}
+	if e.Code == apperr.CodeRateLimited || e.Code == apperr.CodeKeyDailyQuota {
+		if c.Writer.Header().Get(HeaderRetryAfter) == "" {
+			c.Header(HeaderRetryAfter, strconv.Itoa(defaultRetryAfterSeconds))
+		}
+	}
+	c.JSON(status, gin.H{"error": gin.H{
+		"message": e.Message,
+		"type":    e.OpenAIType,
+		"param":   nil,
+		"code":    openAICodeOrNull(e.OpenAICode),
+	}})
+}
+
+// openAICodeOrNull keeps the envelope's code null when the table defines no
+// OpenAI code for the business code (the contract allows null).
+func openAICodeOrNull(code string) any {
+	if code == "" {
+		return nil
+	}
+	return code
+}
+
 // logError records every 4xx as WARN and every 5xx as ERROR with the business
 // code and the request id, so alerting can count failures per code and one
 // request id ties the log line to the caller (design section 5.0, point 6).

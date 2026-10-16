@@ -15,7 +15,9 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ai-api-hub/internal/gateway"
 	handler "ai-api-hub/internal/handler"
+	openaihandler "ai-api-hub/internal/handler/openai"
 	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/repo"
@@ -72,6 +74,14 @@ type Deps struct {
 	// Ready reports migration readiness for /readyz (design section 5.5:
 	// 迁移未完成时 503); nil means always ready.
 	Ready func(ctx context.Context) error
+
+	// V1 is the assembled /v1 chat pipeline; nil disables the OpenAI
+	// domain (M1-only deployments and plain router tests).
+	V1 *gateway.Service
+	// V1Authn authenticates sk- keys for the key-scoped /v1 reads.
+	V1Authn *gateway.KeyAuthn
+	// V1Models carries the /v1/models read dependencies.
+	V1Models openaihandler.ModelsDeps
 }
 
 // New builds the engine. Middleware order matters: RequestID first so the
@@ -80,6 +90,13 @@ type Deps struct {
 func New(d Deps) *gin.Engine {
 	r := gin.New()
 	r.Use(middleware.RequestID(), middleware.Recovery(), gin.Logger())
+	// Trust only private-network proxies (design section 6: 仅信任 Nginx 一层,
+	// 反代网段 = 本机 + RFC1918): a spoofed X-Forwarded-For from outside must
+	// not drive the IP whitelist or usage_logs.client_ip.
+	if err := r.SetTrustedProxies([]string{"127.0.0.1", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}); err != nil {
+		// Never happens with literal CIDRs; fail loud if the list corrupts.
+		panic(err)
+	}
 
 	r.GET("/healthz", healthz(d.Probes))
 	r.GET("/readyz", readyz(d.Ready))
@@ -99,6 +116,21 @@ func New(d Deps) *gin.Engine {
 	authed.POST("/api/user/keys", handleruser.IssueKey(d.Keys))
 	authed.PUT("/api/user/keys/:id", handleruser.UpdateKey(d.Keys))
 	authed.DELETE("/api/user/keys/:id", handleruser.RevokeKey(d.Keys))
+
+	// OpenAI-compatible domain (design section 5.1): sk-key authenticated,
+	// NOT the JWT group. Nginx already streams /v1/ unbuffered.
+	if d.V1 != nil {
+		r.POST("/v1/chat/completions", openaihandler.ChatCompletion(d.V1))
+	}
+	if d.V1 != nil && d.V1Authn != nil {
+		r.GET("/v1/models", openaihandler.Models(func(ctx context.Context, key, ip, model string) ([]string, error) {
+			authed, err := d.V1Authn.Authenticate(ctx, key, ip, model)
+			if err != nil {
+				return nil, err
+			}
+			return authed.AllowedModels, nil
+		}, d.V1Models))
+	}
 
 	return r
 }

@@ -308,7 +308,7 @@ func (f *Forwarder) send(ctx context.Context, candidate repo.ChannelCandidate,
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("decrypt channel %d key: %w", candidate.ChannelID, err)
 	}
-	adapter, err := provider.Get(candidate.ProviderCode)
+	adapter, err := provider.Get(candidate.Adapter)
 	if err != nil {
 		return nil, func() {}, err
 	}
@@ -356,7 +356,7 @@ func (f *Forwarder) send(ctx context.Context, candidate repo.ChannelCandidate,
 // adapterOf resolves the candidate's adapter (already validated by send for
 // successful attempts; a lookup failure here yields a nil-safe error path).
 func (f *Forwarder) adapterOf(candidate repo.ChannelCandidate) provider.Adapter {
-	a, err := provider.Get(candidate.ProviderCode)
+	a, err := provider.Get(candidate.Adapter)
 	if err != nil {
 		return nilAdapter{}
 	}

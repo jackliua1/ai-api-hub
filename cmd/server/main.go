@@ -16,8 +16,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	openaihandler "ai-api-hub/internal/handler/openai"
+
+	"ai-api-hub/internal/billing"
 	"ai-api-hub/internal/config"
+	"ai-api-hub/internal/crypto"
 	"ai-api-hub/internal/database"
+	"ai-api-hub/internal/gateway"
+	_ "ai-api-hub/internal/provider/openaicompat" // register the default adapter
 	"ai-api-hub/internal/repo"
 	"ai-api-hub/internal/router"
 	"ai-api-hub/internal/service/apikey"
@@ -108,13 +114,44 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 		nil,
 		&auth.Config{Sessions: tokens},
 	)
-	keySvc := apikey.New(repo.NewAPIKeyRepository(pool), nil)
+	encryptKey, err := crypto.KeyFromString(cfg.EncryptKey)
+	if err != nil {
+		return nil, err
+	}
+
+	// The /v1 pipeline (design section 3.1): one proxy, one forwarder, and
+	// the shared Redis-backed guards. Key lifecycle changes invalidate the
+	// auth cache so revocation beats the 60s TTL.
+	authCache := gateway.NewAuthCacheInvalidator(redisClient)
+	keySvc := apikey.New(repo.NewAPIKeyRepository(pool), &apikey.Config{Invalidator: authCache})
+	arrears := billing.NewRedisArrearsStore(redisClient)
+	breaker := gateway.NewBreaker(redisClient)
+	rules := billing.NewRuleCache(redisClient, billing.RepoRuleSource{Rules: repo.NewPriceRuleRepository(pool)})
+	freezer := billing.NewFreezer(redisClient)
+	settler := billing.NewSettler(pool, freezer, arrears)
+	v1 := gateway.NewService(
+		gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears),
+		gateway.NewLimiter(redisClient),
+		gateway.NewRouteSelector(repo.NewModelRouteRepository(pool)),
+		gateway.NewPicker(breaker, gateway.NewChannelThrottle(redisClient)),
+		gateway.NewForwarder(gateway.NewProxy(), func(sealed string) (string, error) {
+			return crypto.Open(encryptKey, sealed)
+		}),
+		rules, freezer, settler,
+		repo.NewAlertRepository(pool),
+	)
 
 	return router.New(router.Deps{
 		Auth:     authSvc,
 		Tokens:   tokens,
 		Sessions: sessions,
 		Keys:     keySvc,
+		V1:       v1,
+		V1Authn:  gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears),
+		V1Models: openaihandler.ModelsDeps{
+			Prices: repo.NewModelPriceRepository(pool),
+			Rules:  rules,
+		},
 		Probes: []router.Probe{
 			{Name: "postgres", Ping: pool.Ping},
 			// redis.Client.Ping returns a status command; adapt it to the

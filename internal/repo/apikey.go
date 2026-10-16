@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -193,6 +194,21 @@ func (r *APIKeyRepository) FindByID(ctx context.Context, userID, id int64) (APIK
 		id, userID))
 }
 
+// qualify prefixes every column of a projection constant with a table alias,
+// so one column list serves both single-table queries and joins.
+func qualify(alias, cols string) string {
+	parts := strings.Split(cols, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		fields := strings.Fields(part)
+		if len(fields) == 0 {
+			continue
+		}
+		out = append(out, alias+fields[0])
+	}
+	return strings.Join(out, ", ")
+}
+
 // FindByHashWithUser resolves a presented credential through its SHA-256
 // lookup hash and returns the key together with its owner — the gateway
 // authentication read (design 3.1: Bearer sk- → key:{sha256} → 用户/状态/余额).
@@ -200,7 +216,7 @@ func (r *APIKeyRepository) FindByID(ctx context.Context, userID, id int64) (APIK
 // "revoked rows stay but are filtered by status checks upstream".
 func (r *APIKeyRepository) FindByHashWithUser(ctx context.Context, keyHash string) (APIKey, User, error) {
 	row := r.pool.QueryRow(ctx, `
-		SELECT `+apiKeyColumns+`, `+userColumns+`
+		SELECT `+qualify("k.", apiKeyColumns)+`, `+qualify("u.", userColumns)+`
 		FROM api_keys k
 		JOIN users u ON u.id = k.user_id
 		WHERE k.key_hash = $1`, keyHash)
@@ -210,7 +226,8 @@ func (r *APIKeyRepository) FindByHashWithUser(ctx context.Context, keyHash strin
 		u User
 	)
 	// Column order: key projection first, then the user projection — exactly
-	// the two column lists joined above.
+	// the two column lists joined above, qualified per table so the shared
+	// id/created_at columns stay unambiguous.
 	err := row.Scan(
 		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.KeyHash, &k.Status,
 		&k.ConcurrencyLimit, &k.RateLimitRPM, &k.DailySpendLimit, &k.AllowedModels,

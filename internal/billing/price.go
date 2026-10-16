@@ -62,6 +62,15 @@ type MultiplierHit struct {
 	Rule       *PriceRule
 }
 
+// CostMultiplier is the purchase-side multiplier of the hit (1 with no rule);
+// the sale and cost sides multiply independently (design 3.4).
+func (h MultiplierHit) CostMultiplier() float64 {
+	if h.Rule == nil {
+		return 1
+	}
+	return h.Rule.CostMultiplier
+}
+
 // HitMultiplier resolves the multiplier in force at `now` for the caller's
 // already-filtered rule set (the cache holds only status='on' rows).
 //
