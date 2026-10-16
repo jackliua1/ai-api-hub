@@ -1,0 +1,42 @@
+# CI quality gates of plan Task 8 (design section 8): formatting, vet, the
+# full race-enabled test suite, and a build of every binary. Integration tests
+# that need PostgreSQL/Redis skip cleanly when their env is absent, so this
+# workflow needs no service containers to be useful; they run against the
+# Compose stack locally (make compose-acceptance).
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "gofmt needed on:"
+            echo "$out"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go test
+        run: go test -race ./...
+
+      - name: go build
+        run: go build ./...

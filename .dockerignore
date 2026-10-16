@@ -1,0 +1,42 @@
+# Keep the build context small and secret-free: the builder only needs the
+# module files and the Go source of cmd/ + internal/ + migrations/.
+
+# Version control and CI
+.git
+.github
+.gitignore
+
+# Local env & secrets — never enter an image layer
+.env
+.env.*
+deploy/.env
+*.pem
+*.key
+
+# Build output and test artifacts
+bin
+dist
+*.test
+*.out
+coverage.txt
+
+# Local runtime state
+tmp
+uploads
+*.log
+
+# Frontend workspace lands in M2/M3; nothing here is needed by the Go build
+web
+web/node_modules
+
+# Docs, mockups and planning notes
+docs
+*.md
+!README.md
+
+# Editor / OS noise
+.idea
+.vscode
+.DS_Store
+.playwright-mcp
+.superpowers

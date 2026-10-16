@@ -54,6 +54,9 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      # Pass-through for restricted networks (deploy/.env: GOPROXY=mirror).
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     image: ai-api-hub:local
     entrypoint: ["/app/migrate"]
     # Explicitly clear the image CMD so plain `compose up` runs only
@@ -70,6 +73,8 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+      args:
+        GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     image: ai-api-hub:local
     command: ["/app/server"]
     environment:
