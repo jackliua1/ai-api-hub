@@ -193,6 +193,21 @@ func (r *UserRepository) UpdatePassword(ctx context.Context, id int64, passwordH
 	return nil
 }
 
+// Balance reads one user's current balance — the settlement engine reads it
+// for the balance_at_settlement snapshot of design 4.9. A missing row is
+// repo.ErrNotFound.
+func (r *UserRepository) Balance(ctx context.Context, id int64) (float64, error) {
+	var balance float64
+	if err := r.pool.QueryRow(ctx,
+		`SELECT balance FROM users WHERE id = $1`, id).Scan(&balance); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return 0, fmt.Errorf("repo: balance of user %d: %w", id, ErrNotFound)
+		}
+		return 0, fmt.Errorf("repo: balance of user %d: %w", id, err)
+	}
+	return balance, nil
+}
+
 // TouchLastLogin stamps last_login_at with the database clock on a successful
 // login and returns the stored value, so profile DTOs never depend on
 // application/database clock agreement.
