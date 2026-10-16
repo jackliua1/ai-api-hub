@@ -87,6 +87,7 @@ type Deps struct {
 	// Admin services; nil disables the admin panel (plain router tests).
 	Providers adminhandler.ProviderRepo
 	Channels  adminhandler.ChannelService
+	Pricing   *adminhandler.Pricing
 	Admin     adminhandler.Auditor
 }
 
@@ -119,7 +120,7 @@ func New(d Deps) *gin.Engine {
 
 	// Admin panel (design section 5.3): JWT + role=admin. Task 16 mounts
 	// the model/price/rule handlers on the same group.
-	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Admin)
+	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Pricing, d.Admin)
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
@@ -149,7 +150,7 @@ func New(d Deps) *gin.Engine {
 // group (the caller owns the Authenticate+AdminOnly chain). Nil dependencies
 // mount nothing, so partial deployments stay routable.
 func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
-	channels adminhandler.ChannelService, auditor adminhandler.Auditor) {
+	channels adminhandler.ChannelService, pricing *adminhandler.Pricing, auditor adminhandler.Auditor) {
 	if providers != nil {
 		admin.GET("/providers", adminhandler.ListProviders(providers))
 		admin.POST("/providers", adminhandler.CreateProvider(providers, auditor))
@@ -164,6 +165,9 @@ func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
 		admin.PUT("/channels/:id", adminhandler.UpdateChannel(channels, auditor))
 		admin.DELETE("/channels/:id", adminhandler.DeleteChannel(channels, auditor))
 		admin.POST("/channels/:id/enable", adminhandler.EnableChannel(channels, auditor))
+	}
+	if pricing != nil {
+		pricing.Mount(admin)
 	}
 }
 

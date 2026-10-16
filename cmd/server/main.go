@@ -162,6 +162,12 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 			breaker,
 			func(plaintext string) (string, error) { return crypto.Seal(encryptKey, plaintext) },
 		),
+		Pricing: &adminhandler.Pricing{
+			Prices: repo.NewModelPriceRepository(pool),
+			Maps:   repo.NewChannelModelRepository(pool),
+			Rules:  repo.NewPriceRuleRepository(pool),
+			Quoter: rules,
+		},
 		Admin: adminhandler.Auditor{Audit: repo.NewAuditRepository(pool)},
 		Probes: []router.Probe{
 			{Name: "postgres", Ping: pool.Ping},
