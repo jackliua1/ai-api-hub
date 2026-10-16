@@ -227,6 +227,8 @@ func (s *Service) runBuffered(ctx context.Context, out http.ResponseWriter, writ
 	settle.UpstreamModel = served.UpstreamModel
 	settle.ChannelID = served.ChannelID
 	settle.ProviderID = served.ProviderID
+	settle.InputCost = served.InputCost // 渠道级成本 (design 3.4): the winner's prices
+	settle.OutputCost = served.OutputCost
 	settle.Attempts = attempts
 	if result.Precise && result.Usage.PromptTokens > 0 {
 		settle.PromptTokens = int(result.Usage.PromptTokens)
@@ -282,6 +284,8 @@ func (s *Service) runStream(ctx context.Context, out http.ResponseWriter, writeE
 	settle.UpstreamModel = served.UpstreamModel
 	settle.ChannelID = served.ChannelID
 	settle.ProviderID = served.ProviderID
+	settle.InputCost = served.InputCost // 渠道级成本 (design 3.4): the winner's prices
+	settle.OutputCost = served.OutputCost
 	settle.Attempts = attempts
 	if result.Precise && result.Usage.PromptTokens > 0 {
 		settle.PromptTokens = int(result.Usage.PromptTokens)
