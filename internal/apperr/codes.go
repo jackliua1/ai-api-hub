@@ -41,6 +41,10 @@ const (
 	// 限流 (HTTP 429).
 	CodeRateLimited = 42900
 
+	// Key 当日消费限额用尽 (HTTP 429)。OpenAI 域映射为 insufficient_quota /
+	// key_quota_exceeded，与普通限流 rate_limit_exceeded 区分（设计 5.0）。
+	CodeKeyDailyQuota = 42901
+
 	// 服务端错误 (HTTP 5xx)：对客只有 internal_error，细节仅进日志。
 	CodeInternal           = 50000
 	CodeUpstreamError      = 50200 // 上游渠道错误
@@ -93,7 +97,8 @@ var table = map[int]spec{
 	CodeInviteUsed:      {HTTPStatus: 409, Message: "邀请码已被使用，不可删除", OpenAIType: "invalid_request_error"},
 
 	// 42900 → 429
-	CodeRateLimited: {HTTPStatus: 429, Message: "请求过于频繁，请稍后再试", OpenAIType: "rate_limit_error"},
+	CodeRateLimited:   {HTTPStatus: 429, Message: "请求过于频繁，请稍后再试", OpenAIType: "rate_limit_error"},
+	CodeKeyDailyQuota: {HTTPStatus: 429, Message: "该 Key 当日消费限额已用尽，请明日再试或联系管理员调整", OpenAIType: "insufficient_quota"},
 
 	// 5xx：对客只有 generic message
 	CodeInternal:           {HTTPStatus: 500, Message: MessageInternal, OpenAIType: "api_error"},
