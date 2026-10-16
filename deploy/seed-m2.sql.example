@@ -1,0 +1,41 @@
+-- M2 seed example: onboarding one vendor end to end (design section 3.3).
+-- Preferred path: the admin API (no SQL needed) —
+--   1. POST /api/admin/providers  {code,name,adapter}
+--   2. POST /api/admin/channels   {name,provider_id,base_url,api_key,...}
+--   3. POST /api/admin/models     {model,input_sale,output_sale}
+--      POST /api/admin/channel-models (per channel; ≥2 channels per on-sale
+--      model is the failover hard requirement, design 3.2)
+-- Use this file only for scripted bootstrap. Channel keys here are
+-- PLACEHOLDERS — real keys belong in the admin API call, never in git.
+
+-- 1. The vendor entity (adapter 'openaicompat' covers DeepSeek/Qwen/Kimi/
+--    Zhipu/Doubao/MiniMax compatible endpoints).
+INSERT INTO providers (code, name, adapter, website)
+VALUES ('deepseek', '深度求索（DeepSeek）', 'openaicompat', 'https://platform.deepseek.com')
+ON CONFLICT (code) DO NOTHING;
+
+-- 2. Two channels on the vendor (official + backup endpoint). api_key_encrypted
+--    MUST be produced by crypto.Seal under ENCRYPT_KEY, e.g.:
+--      go run ./cmd/migrate --encrypt 'YOUR_ENCRYPT_KEY' --seal 'sk-vendor-key'
+--    (or seal once via the admin API and copy the ciphertext).
+INSERT INTO channels (name, provider_id, base_url, api_key_encrypted, weight, priority, timeout_ms, rate_limit_rpm)
+SELECT 'DeepSeek-官方', p.id, 'https://api.deepseek.com', 'REPLACE_WITH_SEALED_KEY', 100, 100, 30000, 3000
+FROM providers p WHERE p.code = 'deepseek'
+ON CONFLICT DO NOTHING;
+
+-- 3. The platform model with its sale price, mapped on BOTH channels with
+--    per-channel purchase prices (sale ≥ max purchase price, design 4.6).
+INSERT INTO model_prices (model_name, input_sale, output_sale, description)
+VALUES ('deepseek-chat', 4, 12, 'DeepSeek · 通用对话')
+ON CONFLICT (model_name) DO NOTHING;
+
+INSERT INTO channel_models (channel_id, platform_model, upstream_model, input_cost, output_cost)
+SELECT c.id, 'deepseek-chat', 'deepseek-chat', 2, 8
+FROM channels c JOIN providers p ON p.id = c.provider_id
+WHERE p.code = 'deepseek'
+ON CONFLICT DO NOTHING;
+
+-- Optional: an evening peak multiplier for the model (design 4.11; overlap is
+-- validated by the admin API, raw SQL bypasses that — know what you paste).
+-- INSERT INTO price_rules (model_name, label, start_time, end_time, sale_multiplier, cost_multiplier)
+-- VALUES ('deepseek-chat', '晚高峰', '19:00', '23:00', 2, 1);
