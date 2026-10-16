@@ -17,6 +17,7 @@ import (
 
 	"ai-api-hub/internal/gateway"
 	handler "ai-api-hub/internal/handler"
+	adminhandler "ai-api-hub/internal/handler/admin"
 	openaihandler "ai-api-hub/internal/handler/openai"
 	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/middleware"
@@ -82,6 +83,11 @@ type Deps struct {
 	V1Authn *gateway.KeyAuthn
 	// V1Models carries the /v1/models read dependencies.
 	V1Models openaihandler.ModelsDeps
+
+	// Admin services; nil disables the admin panel (plain router tests).
+	Providers adminhandler.ProviderRepo
+	Channels  adminhandler.ChannelService
+	Admin     adminhandler.Auditor
 }
 
 // New builds the engine. Middleware order matters: RequestID first so the
@@ -111,10 +117,9 @@ func New(d Deps) *gin.Engine {
 	authed := r.Group("", middleware.Authenticate(d.Tokens, d.Sessions))
 	authed.POST("/api/auth/logout", handler.Logout(d.Tokens))
 
-	// Admin panel (design section 5.3): JWT + role=admin; Task 15/16 mount
-	// the provider/channel/model/price handlers here.
-	admin := authed.Group("/api/admin", middleware.AdminOnly())
-	_ = admin
+	// Admin panel (design section 5.3): JWT + role=admin. Task 16 mounts
+	// the model/price/rule handlers on the same group.
+	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Admin)
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
@@ -138,6 +143,28 @@ func New(d Deps) *gin.Engine {
 	}
 
 	return r
+}
+
+// MountAdmin attaches the /api/admin handler set to an already-guarded
+// group (the caller owns the Authenticate+AdminOnly chain). Nil dependencies
+// mount nothing, so partial deployments stay routable.
+func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
+	channels adminhandler.ChannelService, auditor adminhandler.Auditor) {
+	if providers != nil {
+		admin.GET("/providers", adminhandler.ListProviders(providers))
+		admin.POST("/providers", adminhandler.CreateProvider(providers, auditor))
+		admin.GET("/providers/:id", adminhandler.GetProvider(providers))
+		admin.PUT("/providers/:id", adminhandler.UpdateProvider(providers, auditor))
+		admin.DELETE("/providers/:id", adminhandler.DeleteProvider(providers, auditor))
+	}
+	if channels != nil {
+		admin.GET("/channels", adminhandler.ListChannels(channels))
+		admin.POST("/channels", adminhandler.CreateChannel(channels, auditor))
+		admin.GET("/channels/:id", adminhandler.GetChannel(channels))
+		admin.PUT("/channels/:id", adminhandler.UpdateChannel(channels, auditor))
+		admin.DELETE("/channels/:id", adminhandler.DeleteChannel(channels, auditor))
+		admin.POST("/channels/:id/enable", adminhandler.EnableChannel(channels, auditor))
+	}
 }
 
 // healthz reports liveness plus per-dependency probes (design section 5.5):

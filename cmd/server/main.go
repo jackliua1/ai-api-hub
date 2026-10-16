@@ -16,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
+	adminhandler "ai-api-hub/internal/handler/admin"
 	openaihandler "ai-api-hub/internal/handler/openai"
+	adminsvc "ai-api-hub/internal/service/admin"
 
 	"ai-api-hub/internal/billing"
 	"ai-api-hub/internal/config"
@@ -152,6 +154,15 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 			Prices: repo.NewModelPriceRepository(pool),
 			Rules:  rules,
 		},
+		Providers: repo.NewProviderRepository(pool),
+		Channels: adminsvc.NewChannelService(
+			repo.NewChannelRepository(pool),
+			repo.NewProviderRepository(pool),
+			repo.NewAuditRepository(pool),
+			breaker,
+			func(plaintext string) (string, error) { return crypto.Seal(encryptKey, plaintext) },
+		),
+		Admin: adminhandler.Auditor{Audit: repo.NewAuditRepository(pool)},
 		Probes: []router.Probe{
 			{Name: "postgres", Ping: pool.Ping},
 			// redis.Client.Ping returns a status command; adapt it to the

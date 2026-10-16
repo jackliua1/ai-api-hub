@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -116,6 +117,70 @@ func (r *ChannelRepository) UpdateStatus(ctx context.Context, id int64, status s
 		return Channel{}, fmt.Errorf("repo: channel %d: %w", id, ErrNotFound)
 	}
 	return c, err
+}
+
+// UpdateChannelInput is the editable state of one channel. APIKeyEncrypted
+// empty keeps the stored ciphertext (the admin API only re-seals when the
+// caller supplied a new plaintext key).
+type UpdateChannelInput struct {
+	Name            string
+	BaseURL         string
+	APIKeyEncrypted string
+	Weight          int
+	Priority        int
+	TimeoutMs       int
+	RateLimitRPM    *int
+	ExtraHeaders    map[string]string
+	Status          string
+}
+
+// Update rewrites one channel row; the api key column is only touched when
+// the input carries a new ciphertext.
+func (r *ChannelRepository) Update(ctx context.Context, id int64, in UpdateChannelInput) (Channel, error) {
+	setKey := in.APIKeyEncrypted != ""
+	var c Channel
+	var err error
+	if setKey {
+		c, err = scanChannel(r.pool.QueryRow(ctx, `
+			UPDATE channels SET name = $2, base_url = $3, api_key_encrypted = $4,
+			       weight = $5, priority = $6, timeout_ms = $7, rate_limit_rpm = $8,
+			       extra_headers = $9, status = $10, updated_at = now()
+			WHERE id = $1
+			RETURNING `+channelColumns, id, in.Name, in.BaseURL, in.APIKeyEncrypted,
+			in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders, in.Status))
+	} else {
+		c, err = scanChannel(r.pool.QueryRow(ctx, `
+			UPDATE channels SET name = $2, base_url = $3,
+			       weight = $4, priority = $5, timeout_ms = $6, rate_limit_rpm = $7,
+			       extra_headers = $8, status = $9, updated_at = now()
+			WHERE id = $1
+			RETURNING `+channelColumns, id, in.Name, in.BaseURL,
+			in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders, in.Status))
+	}
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Channel{}, fmt.Errorf("repo: channel %d: %w", id, ErrNotFound)
+		}
+		return Channel{}, err
+	}
+	return c, nil
+}
+
+// Delete removes one channel; usage_logs references keep the row alive
+// (design 5.3: 有用量禁删，只能 disabled) and surface as ErrChannelInUse.
+func (r *ChannelRepository) Delete(ctx context.Context, id int64) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM channels WHERE id = $1`, id)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return fmt.Errorf("%w: %v", ErrChannelInUse, pgErr.Message)
+		}
+		return fmt.Errorf("repo: delete channel: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repo: delete channel %d: %w", id, ErrNotFound)
+	}
+	return nil
 }
 
 // listWhere is the shared list implementation; cond is a full WHERE clause.

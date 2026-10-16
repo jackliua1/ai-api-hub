@@ -30,6 +30,7 @@ const (
 var (
 	ErrProviderCodeTaken  = errors.New("repo: provider code already exists")
 	ErrProviderHasChannel = errors.New("repo: provider still has channels")
+	ErrChannelInUse       = errors.New("repo: channel still has usage logs")
 	ErrModelNotFound      = errors.New("repo: model not found")
 	ErrModelOffSale       = errors.New("repo: model is off sale")
 )
@@ -126,6 +127,76 @@ func (r *ProviderRepository) UpdateStatus(ctx context.Context, id int64, status 
 		WHERE id = $1
 		RETURNING `+providerColumns, id, status)
 	return scanProvider(row)
+}
+
+// Update rewrites the editable columns of one provider (code is the
+// business identity and stays fixed).
+func (r *ProviderRepository) Update(ctx context.Context, id int64, name, adapter string, website, remark *string, status string) (Provider, error) {
+	p, err := scanProvider(r.pool.QueryRow(ctx, `
+		UPDATE providers SET name = $2, adapter = $3, website = $4, remark = $5, status = $6, updated_at = now()
+		WHERE id = $1
+		RETURNING `+providerColumns, id, name, adapter, website, remark, status))
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return Provider{}, fmt.Errorf("repo: provider %d: %w", id, ErrNotFound)
+		}
+		return Provider{}, mapProviderWriteError(err)
+	}
+	return p, nil
+}
+
+// Delete removes a provider with no channels left (the FK enforces it; the
+// mapped error keeps callers from parsing SQLSTATEs).
+func (r *ProviderRepository) Delete(ctx context.Context, id int64) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM providers WHERE id = $1`, id)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			return fmt.Errorf("%w: %v", ErrProviderHasChannel, pgErr.Message)
+		}
+		return fmt.Errorf("repo: delete provider: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repo: delete provider %d: %w", id, ErrNotFound)
+	}
+	return nil
+}
+
+// ProviderWithCount is the admin list row: the provider plus how many
+// channels hang beneath it (design 5.3).
+type ProviderWithCount struct {
+	Provider
+	ChannelCount int
+}
+
+// ListWithCounts returns every provider with its channel count.
+func (r *ProviderRepository) ListWithCounts(ctx context.Context) ([]ProviderWithCount, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT p.id, p.code, p.name, p.adapter, p.website, p.balance,
+		       p.balance_checked_at, p.status, p.remark, p.created_at, p.updated_at,
+		       count(ch.id)::int AS channel_count
+		FROM providers p
+		LEFT JOIN channels ch ON ch.provider_id = p.id
+		GROUP BY p.id
+		ORDER BY p.id`)
+	if err != nil {
+		return nil, fmt.Errorf("repo: list providers with counts: %w", err)
+	}
+	defer rows.Close()
+
+	out := []ProviderWithCount{}
+	for rows.Next() {
+		var row ProviderWithCount
+		if err := rows.Scan(
+			&row.ID, &row.Code, &row.Name, &row.Adapter, &row.Website, &row.Balance,
+			&row.BalanceCheckedAt, &row.Status, &row.Remark, &row.CreatedAt, &row.UpdatedAt,
+			&row.ChannelCount,
+		); err != nil {
+			return nil, fmt.Errorf("repo: scan provider with count: %w", err)
+		}
+		out = append(out, row)
+	}
+	return out, rows.Err()
 }
 
 // scanProvider turns one row (or one error) into a Provider record.
