@@ -18,6 +18,10 @@ import (
 
 	"ai-api-hub/internal/config"
 	"ai-api-hub/internal/database"
+	"ai-api-hub/internal/repo"
+	"ai-api-hub/internal/router"
+	"ai-api-hub/internal/service/apikey"
+	"ai-api-hub/internal/service/auth"
 )
 
 const shutdownTimeout = 10 * time.Second
@@ -52,15 +56,14 @@ func run() error {
 	}
 	defer redisClient.Close()
 
-	router := gin.New()
-	router.Use(gin.Logger(), gin.Recovery())
-	// Task 7 moves routes into internal/router; this keeps the Compose
-	// healthcheck meaningful from M1 on (design sections 5.5 and 7).
-	router.GET("/healthz", healthz(pool, redisClient))
+	engine, err := buildEngine(cfg, pool, redisClient)
+	if err != nil {
+		return err
+	}
 
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           router,
+		Handler:           engine,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
@@ -87,18 +90,46 @@ func run() error {
 	return nil
 }
 
-// healthz reports liveness plus dependency pings for Docker and Nginx probes.
-func healthz(pool *pgxpool.Pool, redisClient *redis.Client) gin.HandlerFunc {
-	return func(c *gin.Context) {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
-		defer cancel()
-
-		dbOK := pool.Ping(ctx) == nil
-		redisOK := redisClient.Ping(ctx).Err() == nil
-		if !dbOK || !redisOK {
-			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable", "db": dbOK, "redis": redisOK})
-			return
-		}
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
+// buildEngine assembles the business services on top of the live
+// dependencies and wires the full HTTP surface through internal/router.
+func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Client) (*gin.Engine, error) {
+	sessions := auth.NewRedisSessionStore(redisClient)
+	tokens, err := auth.NewTokenService(cfg.JWTSecret, sessions, 0)
+	if err != nil {
+		return nil, err
 	}
+
+	// register_mode lives in the settings table of design section 4.10,
+	// which lands after M1; until then open registration is the static
+	// default (auth.Service treats a nil provider the same way).
+	authSvc := auth.New(
+		repo.NewUserRepository(pool),
+		auth.NewRedisFailureStore(redisClient, 0),
+		nil,
+		&auth.Config{Sessions: tokens},
+	)
+	keySvc := apikey.New(repo.NewAPIKeyRepository(pool), nil)
+
+	return router.New(router.Deps{
+		Auth:     authSvc,
+		Tokens:   tokens,
+		Sessions: sessions,
+		Keys:     keySvc,
+		Probes: []router.Probe{
+			{Name: "postgres", Ping: pool.Ping},
+			// redis.Client.Ping returns a status command; adapt it to the
+			// error-only contract of router.Probe.
+			{Name: "redis", Ping: func(ctx context.Context) error { return redisClient.Ping(ctx).Err() }},
+		},
+		Ready: func(ctx context.Context) error {
+			n, err := database.CountAppliedMigrations(ctx, pool)
+			if err != nil {
+				return err
+			}
+			if n == 0 {
+				return errors.New("database: no migrations applied yet")
+			}
+			return nil
+		},
+	}), nil
 }

@@ -75,6 +75,17 @@ type UserStore interface {
 	FindByUsername(ctx context.Context, username string) (repo.User, error)
 	FindByID(ctx context.Context, id int64) (repo.User, error)
 	TouchLastLogin(ctx context.Context, id int64) (time.Time, error)
+	// UpdatePassword replaces the stored argon2id hash (password change,
+	// plan Task 7: PUT /api/user/password).
+	UpdatePassword(ctx context.Context, id int64, passwordHash string) error
+}
+
+// SessionRevoker invalidates every live session of one user. *TokenService
+// implements it; declaring the narrow interface here (instead of depending on
+// the concrete type) keeps Service and TokenService decoupled — both live in
+// this package, but one must not construct the other.
+type SessionRevoker interface {
+	RevokeAllSessions(ctx context.Context, userID int64) error
 }
 
 // RegisterInput is the validated registration request (design section 5.2:
@@ -109,6 +120,10 @@ type Config struct {
 	// AgreementVersion is recorded when RegisterInput.AgreedVersion is empty.
 	// Blank selects DefaultAgreementVersion.
 	AgreementVersion string
+	// Sessions revokes every session of a user after a password change
+	// (design 3.5 改密). nil fails closed: ChangePassword reports 50000
+	// instead of rotating the credential while leaving old sessions alive.
+	Sessions SessionRevoker
 }
 
 // Service validates registration and login.
@@ -118,6 +133,7 @@ type Service struct {
 	mode             RegisterModeProvider
 	failThreshold    int
 	agreementVersion string
+	sessions         SessionRevoker
 }
 
 // New builds the service. store and failures must not be nil (registration
@@ -138,6 +154,7 @@ func New(store UserStore, failures FailureStore, mode RegisterModeProvider, cfg 
 		if v := strings.TrimSpace(cfg.AgreementVersion); v != "" {
 			s.agreementVersion = v
 		}
+		s.sessions = cfg.Sessions
 	}
 	return s
 }
@@ -328,4 +345,90 @@ func (s *Service) VerifyPassword(ctx context.Context, username, password string)
 		return repo.User{}, apperr.New(apperr.CodeInternal).
 			WithCause(fmt.Errorf("unknown user status %q", user.Status))
 	}
+}
+
+// Profile loads the current record of one authenticated user for the profile
+// DTO (design section 5.2: GET /api/user/profile). The session proves the
+// user existed at login; a row that has since vanished means the session is
+// stale, which is 40100 so the client re-authenticates instead of rendering
+// a zero-valued account.
+func (s *Service) Profile(ctx context.Context, userID int64) (repo.User, error) {
+	if s.store == nil {
+		return repo.User{}, apperr.New(apperr.CodeInternal).
+			WithCause(errors.New("auth: service constructed without store"))
+	}
+	if userID <= 0 {
+		return repo.User{}, apperr.New(apperr.CodeUnauthorized).
+			WithCause(fmt.Errorf("auth: profile without an authenticated uid (%d)", userID))
+	}
+	user, err := s.store.FindByID(ctx, userID)
+	if errors.Is(err, repo.ErrNotFound) {
+		return repo.User{}, apperr.New(apperr.CodeUnauthorized).WithCause(err)
+	}
+	if err != nil {
+		return repo.User{}, apperr.New(apperr.CodeInternal).WithCause(err)
+	}
+	return user, nil
+}
+
+// ChangePassword rotates one user's credential (design section 5.2: PUT
+// /api/user/password 校验旧密码，成功后该用户全部会话失效).
+//
+// Order of operations is the security argument of this method: the old
+// password must match (40100 旧密码错误), the new hash must land in the
+// database, and only then are all sessions revoked — including the device
+// that issued the change, so a stolen session cannot outlive a credential
+// rotation. The revoker is checked for nil before anything is written: a
+// rotation that cannot kick the old sessions must not happen at all.
+func (s *Service) ChangePassword(ctx context.Context, userID int64, oldPassword, newPassword string) error {
+	if s.store == nil || s.sessions == nil {
+		return apperr.New(apperr.CodeInternal).
+			WithCause(errors.New("auth: password change needs store and session revoker"))
+	}
+	if userID <= 0 {
+		return apperr.New(apperr.CodeUnauthorized).
+			WithCause(fmt.Errorf("auth: password change without an authenticated uid (%d)", userID))
+	}
+	if oldPassword == "" {
+		return apperr.New(apperr.CodeMissingParam).
+			WithMessage("参数缺失：old_password").WithCause(errors.New("old_password is empty"))
+	}
+	if newPassword == "" {
+		return apperr.New(apperr.CodeMissingParam).
+			WithMessage("参数缺失：new_password").WithCause(errors.New("new_password is empty"))
+	}
+
+	user, err := s.store.FindByID(ctx, userID)
+	switch {
+	case errors.Is(err, repo.ErrNotFound):
+		return apperr.New(apperr.CodeUnauthorized).WithCause(err)
+	case err != nil:
+		return apperr.New(apperr.CodeInternal).WithCause(err)
+	}
+	// No failure counting here: the lockout of VerifyPassword defends the
+	// unauthenticated login path, while this one already sits behind a live
+	// session — an attacker there does not need to guess passwords.
+	if !passwordMatches(user.PasswordHash, oldPassword) {
+		return apperr.New(apperr.CodeUnauthorized).
+			WithMessage("旧密码错误").WithCause(errors.New("old password mismatch"))
+	}
+
+	hash, err := hashPassword(newPassword)
+	if err != nil {
+		return apperr.New(apperr.CodeInternal).WithCause(err)
+	}
+	if err := s.store.UpdatePassword(ctx, userID, hash); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			return apperr.New(apperr.CodeUnauthorized).WithCause(err)
+		}
+		return apperr.New(apperr.CodeInternal).WithCause(err)
+	}
+
+	// The credential is rotated: every live session dies now. A revocation
+	// failure is a server-side event (the password itself is already
+	// changed); the client sees 50000 and simply logs in again.
+	if err := s.sessions.RevokeAllSessions(ctx, userID); err != nil {
+		return apperr.New(apperr.CodeInternal).WithCause(err)
+	}
+	return nil
 }

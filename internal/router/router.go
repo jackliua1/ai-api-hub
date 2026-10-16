@@ -1,0 +1,146 @@
+// Package router wires the HTTP surface of the gateway (plan Task 7): the
+// public authentication routes, the JWT-protected user panel, and the
+// infrastructure probes of design section 5.5. It is the only place that
+// knows paths and middleware chains; handlers and services stay wiring-free,
+// and every dependency arrives as a narrow interface so tests can build the
+// whole engine without PostgreSQL or Redis.
+//
+//	main.go builds the production Deps; router.New returns the engine.
+package router
+
+import (
+	"context"
+	"net/http"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	handler "ai-api-hub/internal/handler"
+	handleruser "ai-api-hub/internal/handler/user"
+	"ai-api-hub/internal/middleware"
+	"ai-api-hub/internal/repo"
+	"ai-api-hub/internal/service/auth"
+)
+
+// probeTimeout bounds each /healthz and /readyz execution so a wedged
+// dependency cannot hold the probe (and the Docker healthcheck) open.
+const probeTimeout = 2 * time.Second
+
+// AuthService is the account capability the routes need; *auth.Service is the
+// production implementation, tests substitute fakes.
+type AuthService interface {
+	Register(ctx context.Context, in auth.RegisterInput) (auth.RegisterResult, error)
+	VerifyPassword(ctx context.Context, username, password string) (repo.User, error)
+	Profile(ctx context.Context, userID int64) (repo.User, error)
+	ChangePassword(ctx context.Context, userID int64, oldPassword, newPassword string) error
+}
+
+// TokenService issues, invalidates and parses JWT sessions; *auth.TokenService
+// is the production implementation. Parse is shared with the authentication
+// middleware through middleware.TokenParser.
+type TokenService interface {
+	middleware.TokenParser
+	Login(ctx context.Context, userID int64, role string) (token string, jti string, expiresAt time.Time, err error)
+	Logout(ctx context.Context, jti string) error
+}
+
+// Probe is one dependency of /healthz (design section 5.5: DB ping, Redis
+// ping). Name is the JSON key the report carries; production passes the
+// pool's and the client's Ping methods.
+type Probe struct {
+	Name string
+	Ping func(ctx context.Context) error
+}
+
+// Deps is the complete dependency set of the HTTP surface. Every field is a
+// narrow interface or function, which is what lets handler_test.go assemble
+// the entire engine against in-memory fakes.
+type Deps struct {
+	// Auth serves register, login, profile and password change.
+	Auth AuthService
+	// Tokens mints and invalidates sessions and parses bearer tokens.
+	Tokens TokenService
+	// Sessions reports session liveness for the authentication middleware
+	// (auth.SessionStore.Exists).
+	Sessions auth.SessionStore
+	// Keys serves the API key lifecycle routes.
+	Keys handleruser.KeyService
+
+	// Probes are reported by /healthz; nil means no dependencies to report
+	// and the probe always succeeds.
+	Probes []Probe
+	// Ready reports migration readiness for /readyz (design section 5.5:
+	// 迁移未完成时 503); nil means always ready.
+	Ready func(ctx context.Context) error
+}
+
+// New builds the engine. Middleware order matters: RequestID first so the
+// id is set (and echoed) before anything can log or panic, then Recovery,
+// then the access log.
+func New(d Deps) *gin.Engine {
+	r := gin.New()
+	r.Use(middleware.RequestID(), middleware.Recovery(), gin.Logger())
+
+	r.GET("/healthz", healthz(d.Probes))
+	r.GET("/readyz", readyz(d.Ready))
+
+	// Public: the authentication entry points (design section 5.2).
+	r.POST("/api/auth/register", handler.Register(d.Auth, d.Tokens))
+	r.POST("/api/auth/login", handler.Login(d.Auth, d.Tokens))
+
+	// Authenticated: everything that must know who is calling. The
+	// middleware rejects missing/invalid/evicted credentials with 40100
+	// before any handler runs.
+	authed := r.Group("", middleware.Authenticate(d.Tokens, d.Sessions))
+	authed.POST("/api/auth/logout", handler.Logout(d.Tokens))
+	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
+	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
+	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
+	authed.POST("/api/user/keys", handleruser.IssueKey(d.Keys))
+	authed.PUT("/api/user/keys/:id", handleruser.UpdateKey(d.Keys))
+	authed.DELETE("/api/user/keys/:id", handleruser.RevokeKey(d.Keys))
+
+	return r
+}
+
+// healthz reports liveness plus per-dependency probes (design section 5.5):
+// 200 {"status":"ok","postgres":true,...} or, if any probe fails, 503 with
+// "unavailable" and every dependency's individual result — the shape Docker
+// healthchecks and Nginx upstream probes consume (status code only).
+func healthz(probes []Probe) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), probeTimeout)
+		defer cancel()
+
+		report := gin.H{}
+		healthy := true
+		for _, p := range probes {
+			ok := p.Ping(ctx) == nil
+			report[p.Name] = ok
+			healthy = healthy && ok
+		}
+		if healthy {
+			report["status"] = "ok"
+			c.JSON(http.StatusOK, report)
+			return
+		}
+		report["status"] = "unavailable"
+		c.JSON(http.StatusServiceUnavailable, report)
+	}
+}
+
+// readyz reports migration readiness (design section 5.5: 迁移未完成时 503,
+// 滚动升级用): the Compose `migrate` one-shot must have recorded at least its
+// schema before the gateway admits traffic.
+func readyz(ready func(ctx context.Context) error) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		ctx, cancel := context.WithTimeout(c.Request.Context(), probeTimeout)
+		defer cancel()
+
+		if ready != nil && ready(ctx) != nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable"})
+			return
+		}
+		c.JSON(http.StatusOK, gin.H{"status": "ready"})
+	}
+}

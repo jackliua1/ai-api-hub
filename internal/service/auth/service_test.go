@@ -34,13 +34,18 @@ type fakeStore struct {
 	touched  []int64
 	touchErr error
 	touchAt  time.Time
+
+	updatedHashes map[int64]string
+	updateErr     error
+	updates       []int64
 }
 
 func newFakeStore() *fakeStore {
 	return &fakeStore{
-		users:   map[string]repo.User{},
-		byID:    map[int64]repo.User{},
-		touchAt: time.Now().UTC(),
+		users:         map[string]repo.User{},
+		byID:          map[int64]repo.User{},
+		touchAt:       time.Now().UTC(),
+		updatedHashes: map[int64]string{},
 	}
 }
 
@@ -106,6 +111,20 @@ func (f *fakeStore) TouchLastLogin(_ context.Context, id int64) (time.Time, erro
 	}
 	f.touched = append(f.touched, id)
 	return f.touchAt, nil
+}
+
+func (f *fakeStore) UpdatePassword(_ context.Context, id int64, passwordHash string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updateErr != nil {
+		return f.updateErr
+	}
+	if _, ok := f.byID[id]; !ok {
+		return repo.ErrNotFound
+	}
+	f.updatedHashes[id] = passwordHash
+	f.updates = append(f.updates, id)
+	return nil
 }
 
 // fakeFailures implements auth.FailureStore with the same semantics as the
@@ -644,5 +663,154 @@ func TestPasswordHashIsSharedWithSeed(t *testing.T) {
 	}
 	if passhash.Verify(stored, "s3cret-passphras") {
 		t.Error("stored hash verifies against a wrong password")
+	}
+}
+
+// --- profile and password change (plan Task 7) -------------------------------
+
+// fakeRevoker records RevokeAllSessions calls; it stands in for the
+// TokenService the production wiring passes through auth.Config.Sessions.
+type fakeRevoker struct {
+	mu    sync.Mutex
+	uids  []int64
+	err   error
+	calls int
+}
+
+func (f *fakeRevoker) RevokeAllSessions(_ context.Context, uid int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls++
+	if f.err != nil {
+		return f.err
+	}
+	f.uids = append(f.uids, uid)
+	return nil
+}
+
+// changeService builds a service with a session revoker, as the production
+// wiring (cmd/server) does.
+func changeService(store *fakeStore, revoker *fakeRevoker) *auth.Service {
+	return auth.New(store, newFakeFailures(), openMode(), &auth.Config{Sessions: revoker})
+}
+
+func TestChangePasswordRotatesHashAndRevokesAllSessions(t *testing.T) {
+	store, revoker := newFakeStore(), &fakeRevoker{}
+	user := activeUser(t, repo.StatusActive)
+	store.byID[user.ID] = user
+	svc := changeService(store, revoker)
+
+	if err := svc.ChangePassword(context.Background(), user.ID, "s3cret-passphrase", "brand-new-passphrase"); err != nil {
+		t.Fatalf("ChangePassword: %v", err)
+	}
+	hash, ok := store.updatedHashes[user.ID]
+	if !ok {
+		t.Fatal("password hash was not replaced")
+	}
+	if !passhash.Verify(hash, "brand-new-passphrase") {
+		t.Error("stored hash does not verify against the new password")
+	}
+	if passhash.Verify(hash, "s3cret-passphrase") {
+		t.Error("stored hash still verifies against the old password")
+	}
+	if revoker.calls != 1 || len(revoker.uids) != 1 || revoker.uids[0] != user.ID {
+		t.Errorf("revocations = %d %v, want exactly one for uid %d", revoker.calls, revoker.uids, user.ID)
+	}
+}
+
+func TestChangePasswordRejectsWrongOldPassword(t *testing.T) {
+	store, revoker := newFakeStore(), &fakeRevoker{}
+	user := activeUser(t, repo.StatusActive)
+	store.byID[user.ID] = user
+	svc := changeService(store, revoker)
+
+	err := svc.ChangePassword(context.Background(), user.ID, "not-the-password", "brand-new-passphrase")
+	wantCode(t, err, apperr.CodeUnauthorized)
+	if len(store.updates) != 0 || revoker.calls != 0 {
+		t.Errorf("credential rotated on a wrong old password (updates=%d revocations=%d)", len(store.updates), revoker.calls)
+	}
+}
+
+func TestChangePasswordRequiresBothPasswords(t *testing.T) {
+	store, revoker := newFakeStore(), &fakeRevoker{}
+	user := activeUser(t, repo.StatusActive)
+	store.byID[user.ID] = user
+	svc := changeService(store, revoker)
+
+	for _, tt := range []struct{ name, old, new string }{
+		{"missing old", "", "brand-new-passphrase"},
+		{"missing new", "s3cret-passphrase", ""},
+	} {
+		err := svc.ChangePassword(context.Background(), user.ID, tt.old, tt.new)
+		wantCode(t, err, apperr.CodeMissingParam)
+		if len(store.updates) != 0 || revoker.calls != 0 {
+			t.Errorf("%s: rotated without both passwords", tt.name)
+		}
+	}
+}
+
+func TestChangePasswordWithoutRevokerFailsClosed(t *testing.T) {
+	store := newFakeStore()
+	user := activeUser(t, repo.StatusActive)
+	store.byID[user.ID] = user
+	// No Sessions in the config: rotating the hash while leaving every old
+	// session alive would defeat the purpose, so the method must refuse
+	// before touching the store.
+	svc := auth.New(store, newFakeFailures(), openMode(), nil)
+
+	err := svc.ChangePassword(context.Background(), user.ID, "s3cret-passphrase", "brand-new-passphrase")
+	wantCode(t, err, apperr.CodeInternal)
+	if len(store.updates) != 0 {
+		t.Error("hash rotated although the session revoker is missing")
+	}
+}
+
+func TestChangePasswordRevocationFailureIsInternal(t *testing.T) {
+	store := newFakeStore()
+	user := activeUser(t, repo.StatusActive)
+	store.byID[user.ID] = user
+	revoker := &fakeRevoker{err: errors.New("redis down")}
+	svc := changeService(store, revoker)
+
+	err := svc.ChangePassword(context.Background(), user.ID, "s3cret-passphrase", "brand-new-passphrase")
+	wantCode(t, err, apperr.CodeInternal)
+	if len(store.updates) != 1 {
+		t.Error("hash was not rotated although the old password matched")
+	}
+}
+
+func TestChangePasswordStaleUserIsUnauthorized(t *testing.T) {
+	store, revoker := newFakeStore(), &fakeRevoker{}
+	svc := changeService(store, revoker)
+
+	err := svc.ChangePassword(context.Background(), 999, "s3cret-passphrase", "brand-new-passphrase")
+	wantCode(t, err, apperr.CodeUnauthorized)
+	if len(store.updates) != 0 || revoker.calls != 0 {
+		t.Error("rotated a credential for a user that does not exist")
+	}
+}
+
+func TestProfileReturnsStoredUser(t *testing.T) {
+	store := newFakeStore()
+	user := activeUser(t, repo.StatusActive)
+	store.byID[user.ID] = user
+	svc := newService(store, newFakeFailures(), openMode())
+
+	got, err := svc.Profile(context.Background(), user.ID)
+	if err != nil {
+		t.Fatalf("Profile: %v", err)
+	}
+	if got.ID != user.ID || got.Username != user.Username || got.Status != repo.StatusActive {
+		t.Errorf("profile = %+v, want the stored user %+v", got, user)
+	}
+}
+
+func TestProfileStaleOrUnauthenticatedIDsAreUnauthorized(t *testing.T) {
+	store := newFakeStore()
+	svc := newService(store, newFakeFailures(), openMode())
+
+	for _, uid := range []int64{0, -1, 12345} {
+		_, err := svc.Profile(context.Background(), uid)
+		wantCode(t, err, apperr.CodeUnauthorized)
 	}
 }

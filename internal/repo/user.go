@@ -175,6 +175,24 @@ func (r *UserRepository) FindByID(ctx context.Context, id int64) (User, error) {
 		`SELECT `+userColumns+` FROM users WHERE id = $1`, id))
 }
 
+// UpdatePassword replaces the stored argon2id hash of one user (plan Task 7:
+// PUT /api/user/password). A missing row is repo.ErrNotFound; updated_at is
+// stamped so the rotation is visible to admin tooling. Session invalidation
+// is deliberately not part of this statement — it lives in Redis and belongs
+// to the service that owns the session lifecycle.
+func (r *UserRepository) UpdatePassword(ctx context.Context, id int64, passwordHash string) error {
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE users SET password_hash = $2, updated_at = now()
+		WHERE id = $1`, id, passwordHash)
+	if err != nil {
+		return fmt.Errorf("repo: update password: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("repo: update password: %w", ErrNotFound)
+	}
+	return nil
+}
+
 // TouchLastLogin stamps last_login_at with the database clock on a successful
 // login and returns the stored value, so profile DTOs never depend on
 // application/database clock agreement.

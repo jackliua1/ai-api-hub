@@ -91,6 +91,18 @@ func RunMigrations(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS) error {
 	return nil
 }
 
+// CountAppliedMigrations reports how many migrations schema_migrations
+// records — the readiness signal of GET /readyz (design section 5.5). A
+// missing table (migrate never ran) propagates as an error so the caller
+// reports not-ready instead of guessing.
+func CountAppliedMigrations(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+	var n int
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&n); err != nil {
+		return 0, fmt.Errorf("database: count schema_migrations: %w", err)
+	}
+	return n, nil
+}
+
 // migrationFiles returns the *.sql filenames in lexical order and rejects
 // files that do not follow the NNNN_name.sql convention.
 func migrationFiles(fsys fs.FS) ([]string, error) {

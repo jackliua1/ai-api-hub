@@ -12,11 +12,8 @@ package user
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -33,11 +30,6 @@ const (
 	// lives in the service so the rule exists exactly once.
 	defaultPage     = 1
 	defaultPageSize = apikey.DefaultPageSize
-
-	// maxBodyBytes caps POST/PUT bodies. Key metadata is tiny; anything
-	// beyond this is malformed or hostile input (design 5.0: JSON decoding
-	// limits).
-	maxBodyBytes = 64 << 10
 )
 
 // KeyService is the slice of internal/service/apikey these handlers call;
@@ -202,24 +194,12 @@ func keyID(c *gin.Context) (int64, bool) {
 	return id, true
 }
 
-// decodeBody parses exactly one JSON document into dst. Unknown fields and
-// trailing content are rejected (40001) so a typo in a limit name fails
-// loudly instead of silently dropping the field, and the body size is capped.
-// The decoded value is the service's own input DTO, so the design 5.6 field
-// names cannot drift between the wire and the service.
+// decodeBody parses exactly one JSON document into dst through the site-wide
+// decoder (internal/httpx: size cap, unknown-field rejection, trailing-content
+// rejection). The decoded value is the service's own input DTO, so the design
+// 5.6 field names cannot drift between the wire and the service.
 func decodeBody(c *gin.Context, dst any) error {
-	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, maxBodyBytes)
-	dec := json.NewDecoder(c.Request.Body)
-	dec.DisallowUnknownFields()
-
-	if err := dec.Decode(dst); err != nil {
-		return invalidParam("body", "", err)
-	}
-	// A second document (or garbage after the first) is not a valid request.
-	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-		return invalidParam("body", "", fmt.Errorf("unexpected content after JSON body: %v", err))
-	}
-	return nil
+	return httpx.DecodeJSON(c, dst)
 }
 
 // invalidParam builds the shared 40001: the client-facing message names the
