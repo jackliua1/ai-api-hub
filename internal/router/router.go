@@ -110,6 +110,11 @@ func New(d Deps) *gin.Engine {
 	// before any handler runs.
 	authed := r.Group("", middleware.Authenticate(d.Tokens, d.Sessions))
 	authed.POST("/api/auth/logout", handler.Logout(d.Tokens))
+
+	// Admin panel (design section 5.3): JWT + role=admin; Task 15/16 mount
+	// the provider/channel/model/price handlers here.
+	admin := authed.Group("/api/admin", middleware.AdminOnly())
+	_ = admin
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
