@@ -17,6 +17,7 @@ type Error struct {
 	HTTPStatus int
 	Message    string
 	OpenAIType string
+	OpenAICode string
 
 	// cause carries the underlying driver/context detail for slog. It is
 	// unexported on purpose: responses may only expose the table fields.
@@ -47,6 +48,7 @@ func New(code int) *Error {
 		HTTPStatus: s.HTTPStatus,
 		Message:    s.Message,
 		OpenAIType: s.OpenAIType,
+		OpenAICode: s.OpenAICode,
 	}
 }
 
@@ -109,6 +111,21 @@ func (e *Error) WithCause(cause error) *Error {
 	return &out
 }
 
+// WithOpenAICode returns a copy carrying the OpenAI-domain error code of
+// design section 5.0 (e.g. expired_api_key instead of the table default
+// invalid_api_key). The business domain ignores it; the /v1 writer emits it
+// verbatim. Only non-5xx errors may specialize.
+func (e *Error) WithOpenAICode(code string) *Error {
+	if e == nil {
+		return nil
+	}
+	out := *e
+	if s, ok := table[e.Code]; ok && s.HTTPStatus < 500 {
+		out.OpenAICode = code
+	}
+	return &out
+}
+
 // From maps any error — including nil — onto a client-safe *Error using
 // errors.As. Unknown errors collapse into CodeInternal with a generic message
 // while their detail stays reachable through Unwrap for slog.
@@ -141,6 +158,11 @@ func normalize(e *Error) *Error {
 	out := *e
 	out.HTTPStatus = s.HTTPStatus
 	out.OpenAIType = s.OpenAIType
+	// A specialized OpenAI code (WithOpenAICode) survives normalization; the
+	// table value is only the default.
+	if e.OpenAICode == "" {
+		out.OpenAICode = s.OpenAICode
+	}
 	if s.HTTPStatus >= 500 {
 		out.Message = s.Message
 	} else if out.Message == "" {

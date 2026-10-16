@@ -193,6 +193,41 @@ func (r *APIKeyRepository) FindByID(ctx context.Context, userID, id int64) (APIK
 		id, userID))
 }
 
+// FindByHashWithUser resolves a presented credential through its SHA-256
+// lookup hash and returns the key together with its owner — the gateway
+// authentication read (design 3.1: Bearer sk- → key:{sha256} → 用户/状态/余额).
+// A missing hash is ErrKeyNotFound, identical for "never existed" and
+// "revoked rows stay but are filtered by status checks upstream".
+func (r *APIKeyRepository) FindByHashWithUser(ctx context.Context, keyHash string) (APIKey, User, error) {
+	row := r.pool.QueryRow(ctx, `
+		SELECT `+apiKeyColumns+`, `+userColumns+`
+		FROM api_keys k
+		JOIN users u ON u.id = k.user_id
+		WHERE k.key_hash = $1`, keyHash)
+
+	var (
+		k APIKey
+		u User
+	)
+	// Column order: key projection first, then the user projection — exactly
+	// the two column lists joined above.
+	err := row.Scan(
+		&k.ID, &k.UserID, &k.Name, &k.KeyPrefix, &k.KeyHash, &k.Status,
+		&k.ConcurrencyLimit, &k.RateLimitRPM, &k.DailySpendLimit, &k.AllowedModels,
+		&k.IPWhitelist, &k.ExpiresAt, &k.LastUsedAt, &k.CreatedAt,
+		&u.ID, &u.Username, &u.PasswordHash, &u.Role, &u.Status, &u.Balance,
+		&u.InvitedBy, &u.SignupSource, &u.Email, &u.AgreedAt, &u.AgreedVersion,
+		&u.Remark, &u.LastLoginAt, &u.CreatedAt, &u.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return APIKey{}, User{}, ErrKeyNotFound
+		}
+		return APIKey{}, User{}, fmt.Errorf("repo: scan key with user: %w", err)
+	}
+	return k, u, nil
+}
+
 // Update writes the full replacement state of one owned key:
 //
 //	UPDATE api_keys SET <all mutable columns>

@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"strings"
 	"time"
@@ -98,6 +99,14 @@ type APIKey struct {
 	CreatedAt        time.Time  `json:"created_at"`
 }
 
+// CacheInvalidator drops the gateway's auth-cache entry for one key hash
+// (design 3.1: key:{sha256} 缓存 60s，签发/吊销/限制变更时主动失效). The
+// gateway package provides the production implementation; declaring the
+// narrow interface here keeps this service free of gateway imports.
+type CacheInvalidator interface {
+	InvalidateAuthCache(ctx context.Context, keyHash string) error
+}
+
 // KeyStore is the persistence the service needs. The concrete implementation
 // is repo.APIKeyRepository; unit tests substitute a fake. Every method
 // enforces user ownership internally — a foreign row is ErrKeyNotFound, which
@@ -147,19 +156,27 @@ type Config struct {
 	// crypto/rand.Reader. Tests inject a deterministic reader to pin the
 	// wire format and a failing one to exercise the error path.
 	Rand io.Reader
+	// Invalidator drops the gateway auth-cache entry on issue/update/revoke
+	// (design 3.1). nil = no cache wired (M1 deployments without the /v1
+	// gateway); invalidation failures never fail the lifecycle call.
+	Invalidator CacheInvalidator
 }
 
 // Service validates and executes the API key lifecycle.
 type Service struct {
-	store KeyStore
-	rand  io.Reader
+	store       KeyStore
+	rand        io.Reader
+	invalidator CacheInvalidator // optional; nil = no auth cache to invalidate
 }
 
 // New builds the service. store must not be nil; cfg may be nil.
 func New(store KeyStore, cfg *Config) *Service {
 	s := &Service{store: store, rand: rand.Reader}
-	if cfg != nil && cfg.Rand != nil {
-		s.rand = cfg.Rand
+	if cfg != nil {
+		if cfg.Rand != nil {
+			s.rand = cfg.Rand
+		}
+		s.invalidator = cfg.Invalidator
 	}
 	return s
 }
@@ -210,6 +227,7 @@ func (s *Service) Issue(ctx context.Context, userID int64, in IssueInput) (APIKe
 	case err != nil:
 		return APIKey{}, "", apperr.New(apperr.CodeInternal).WithCause(err)
 	}
+	s.invalidate(ctx, hash)
 	return toView(row), plaintext, nil
 }
 
@@ -282,6 +300,7 @@ func (s *Service) Update(ctx context.Context, userID, keyID int64, in UpdateInpu
 			WithMessage("API Key 已吊销，不可修改").
 			WithCause(fmt.Errorf("api key %d is revoked", keyID))
 	}
+	defer s.invalidate(ctx, existing.KeyHash) // limits changed → drop the cached identity
 
 	_, err = s.store.Update(ctx, userID, keyID, repo.UpdateAPIKeyInput{
 		Name:             limits.name,
@@ -314,14 +333,29 @@ func (s *Service) Revoke(ctx context.Context, userID, keyID int64) error {
 	if err := requireUser(userID); err != nil {
 		return err
 	}
-	_, err := s.store.Revoke(ctx, userID, keyID)
+	row, err := s.store.Revoke(ctx, userID, keyID)
 	switch {
 	case errors.Is(err, repo.ErrKeyNotFound):
 		return apperr.New(apperr.CodeKeyNotFound).WithCause(err)
 	case err != nil:
 		return apperr.New(apperr.CodeInternal).WithCause(err)
 	}
+	s.invalidate(ctx, row.KeyHash) // the credential must die faster than the 60s TTL
 	return nil
+}
+
+// invalidate drops the gateway auth-cache entry for one hash; a failed
+// invalidation never fails the lifecycle call — the 60s TTL backstop bounds
+// the staleness window.
+func (s *Service) invalidate(ctx context.Context, keyHash string) {
+	if s.invalidator == nil || keyHash == "" {
+		return
+	}
+	if err := s.invalidator.InvalidateAuthCache(ctx, keyHash); err != nil {
+		// Log-only: the credential check still consults the authoritative
+		// store when the cache misses, and the TTL heals any staleness.
+		slog.Warn("apikey: invalidate auth cache failed", "error", err)
+	}
 }
 
 // --- key material -----------------------------------------------------------
