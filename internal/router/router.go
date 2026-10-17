@@ -88,10 +88,11 @@ type Deps struct {
 	Orders handleruser.OrderService
 
 	// Admin services; nil disables the admin panel (plain router tests).
-	Providers adminhandler.ProviderRepo
-	Channels  adminhandler.ChannelService
-	Pricing   *adminhandler.Pricing
-	Admin     adminhandler.Auditor
+	Providers   adminhandler.ProviderRepo
+	Channels    adminhandler.ChannelService
+	Pricing     *adminhandler.Pricing
+	AdminOrders adminhandler.OrderAdminService
+	Admin       adminhandler.Auditor
 }
 
 // New builds the engine. Middleware order matters: RequestID first so the
@@ -123,7 +124,7 @@ func New(d Deps) *gin.Engine {
 
 	// Admin panel (design section 5.3): JWT + role=admin. Task 16 mounts
 	// the model/price/rule handlers on the same group.
-	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Pricing, d.Admin)
+	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Pricing, d.AdminOrders, d.Admin)
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
@@ -158,7 +159,8 @@ func New(d Deps) *gin.Engine {
 // group (the caller owns the Authenticate+AdminOnly chain). Nil dependencies
 // mount nothing, so partial deployments stay routable.
 func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
-	channels adminhandler.ChannelService, pricing *adminhandler.Pricing, auditor adminhandler.Auditor) {
+	channels adminhandler.ChannelService, pricing *adminhandler.Pricing,
+	adminOrders adminhandler.OrderAdminService, auditor adminhandler.Auditor) {
 	if providers != nil {
 		admin.GET("/providers", adminhandler.ListProviders(providers))
 		admin.POST("/providers", adminhandler.CreateProvider(providers, auditor))
@@ -176,6 +178,11 @@ func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
 	}
 	if pricing != nil {
 		pricing.Mount(admin)
+	}
+	if adminOrders != nil {
+		admin.GET("/orders", adminhandler.ListOrdersAdmin(adminOrders))
+		admin.POST("/orders/:id/confirm", adminhandler.ConfirmOrder(adminOrders, auditor))
+		admin.POST("/orders/:id/reject", adminhandler.RejectOrder(adminOrders, auditor))
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -53,6 +54,10 @@ func NewOrderRepository(pool *pgxpool.Pool) *OrderRepository {
 // ErrOrderNotFound reports a missing or foreign order row.
 var ErrOrderNotFound = errors.New("repo: order not found")
 
+// ErrOrderNoTaken reports the UNIQUE (order_no) collision — the caller
+// regenerates the number instead of failing the user (design 3.6).
+var ErrOrderNoTaken = errors.New("repo: order number already taken")
+
 const orderColumns = `id, order_no, user_id, amount, payment_method, status,
 	proof_image_url, contact_remark, reject_reason, confirmed_by, confirmed_at, created_at`
 
@@ -65,7 +70,15 @@ func (r *OrderRepository) Create(ctx context.Context, tx pgx.Tx, o Order) (Order
 		VALUES ($1, $2, $3, $4, $5, $6)
 		RETURNING `+orderColumns,
 		o.OrderNo, o.UserID, o.Amount, o.PaymentMethod, o.ProofImageURL, o.ContactRemark)
-	return scanOrder(row)
+	out, err := scanOrder(row)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "orders_order_no_key" {
+			return Order{}, fmt.Errorf("%w: %v", ErrOrderNoTaken, pgErr.Message)
+		}
+		return Order{}, err
+	}
+	return out, nil
 }
 
 // FindByID reads one order; userID > 0 scopes to the owner.
@@ -102,6 +115,42 @@ func (r *OrderRepository) Transition(ctx context.Context, id int64, from, to str
 		return Order{}, ErrOrderConflict
 	}
 	return o, err
+}
+
+// TransitionTx is Transition inside the caller's transaction — the confirm
+// path needs the guarded state change, the balance credit and the ledger row
+// to commit or roll back together (design 4.8 invariant).
+func (r *OrderRepository) TransitionTx(ctx context.Context, tx pgx.Tx, id int64, from, to string, confirmedBy *int64, rejectReason *string) (Order, error) {
+	o, err := scanOrder(tx.QueryRow(ctx, `
+		UPDATE orders SET status = $3,
+		       confirmed_by = COALESCE($4, confirmed_by),
+		       confirmed_at = CASE WHEN $6::text = 'confirmed' THEN now() ELSE confirmed_at END,
+		       reject_reason = COALESCE($5, reject_reason)
+		WHERE id = $1 AND status = $2
+		RETURNING `+orderColumns, id, from, to, confirmedBy, rejectReason, to))
+	// scanOrder normalizes ErrNoRows to the repository sentinel; either way
+	// a zero-row outcome here is the guarded-transition conflict.
+	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, ErrOrderNotFound) {
+		return Order{}, ErrOrderConflict
+	}
+	return o, err
+}
+
+// CreditBalanceTx adds amount to one user's balance inside the caller's
+// transaction and returns the new balance (design 3.6 confirm path).
+func (r *OrderRepository) CreditBalanceTx(ctx context.Context, tx pgx.Tx, userID int64, amount float64) (float64, error) {
+	var balance float64
+	err := tx.QueryRow(ctx, `
+		UPDATE users SET balance = balance + $2, updated_at = now()
+		WHERE id = $1
+		RETURNING balance`, userID, amount).Scan(&balance)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("repo: credit user %d: %w", userID, ErrNotFound)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("repo: credit balance: %w", err)
+	}
+	return balance, nil
 }
 
 // ListByUser returns one page of the caller's orders, newest first.

@@ -66,14 +66,23 @@ func (s *Service) Create(ctx context.Context, userID int64, in CreateInput) (con
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	created, err := s.orders.Create(ctx, tx, repo.Order{
-		OrderNo:       NewOrderNo(time.Now(), rand.Intn),
-		UserID:        userID,
-		Amount:        in.Amount,
-		PaymentMethod: method,
-		ProofImageURL: in.ProofImageURL,
-		ContactRemark: in.ContactRemark,
-	})
+	// The 4-digit suffix collides roughly once per ~20k same-second orders;
+	// the UNIQUE constraint catches it and we regenerate instead of failing
+	// the user's recharge.
+	var created repo.Order
+	for attempt := 0; attempt < 3; attempt++ {
+		created, err = s.orders.Create(ctx, tx, repo.Order{
+			OrderNo:       NewOrderNo(time.Now(), rand.Intn),
+			UserID:        userID,
+			Amount:        in.Amount,
+			PaymentMethod: method,
+			ProofImageURL: in.ProofImageURL,
+			ContactRemark: in.ContactRemark,
+		})
+		if err == nil || !errors.Is(err, repo.ErrOrderNoTaken) {
+			break
+		}
+	}
 	if err != nil {
 		return contract.Order{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}

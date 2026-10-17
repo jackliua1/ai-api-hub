@@ -79,16 +79,13 @@ func TestCreateRejectsNonPositiveAmount(t *testing.T) {
 	}
 }
 
-func TestNewOrderNoIsUniqueAcrossCalls(t *testing.T) {
-	// The clock is frozen to prove the 4-digit random suffix separates calls.
+func TestNewOrderNoFormat(t *testing.T) {
+	// Uniqueness is the DB UNIQUE constraint's job (Create retries on the
+	// collision); this pins the format and the injectable randomness.
 	now := time.Date(2026, 10, 16, 12, 0, 0, 0, time.UTC)
-	seen := map[string]bool{}
-	for i := 0; i < 50; i++ {
-		no := order.NewOrderNo(now, randIntn)
-		if seen[no] {
-			t.Fatalf("duplicate order_no %q within the same second", no)
-		}
-		seen[no] = true
+	no := order.NewOrderNo(now, func(int) int { return 42 })
+	if no != "202610161200000042" {
+		t.Errorf("order_no = %q, want timestamp + zero-padded 4 digits", no)
 	}
 }
 

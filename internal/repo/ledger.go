@@ -21,6 +21,23 @@ func NewLedgerRepository(pool *pgxpool.Pool) *LedgerRepository {
 	return &LedgerRepository{pool: pool}
 }
 
+// InsertRechargeTx writes the recharge row of design 3.6 inside the caller's
+// transaction: amount carries the sign (positive), balanceAfter is the value
+// the credit RETURNED, orderID links the money to the confirmed order.
+func (r *LedgerRepository) InsertRechargeTx(ctx context.Context, tx pgx.Tx,
+	userID, orderID int64, amount, balanceAfter float64, remark string) error {
+	var id int64
+	err := tx.QueryRow(ctx, `
+		INSERT INTO transactions (user_id, order_id, type, amount, balance_after, remark)
+		VALUES ($1, $2, 'recharge', $3, $4, $5)
+		RETURNING id`,
+		userID, nn64(orderID), amount, balanceAfter, nn(remark)).Scan(&id)
+	if err != nil {
+		return fmt.Errorf("repo: insert recharge ledger row: %w", err)
+	}
+	return nil
+}
+
 // InsertConsumeTx writes the consume row of design 3.4 step 7 inside the
 // caller's transaction: amount carries the sign (negative), balanceAfter is
 // the value the atomic deduct RETURNED (never re-read), usageLogID links the
