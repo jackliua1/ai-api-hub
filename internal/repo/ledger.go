@@ -38,6 +38,24 @@ func (r *LedgerRepository) InsertRechargeTx(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
+// InsertAdjustTx writes the manual-adjustment row (design 4.8: 改余额、退款、
+// 追缴均走 adjust, remark 注明原因) inside the caller's transaction.
+func (r *LedgerRepository) InsertAdjustTx(ctx context.Context, tx pgx.Tx,
+	userID, usageLogID int64, amount, balanceAfter float64, remark string) error {
+	var id int64
+	err := tx.QueryRow(ctx, `
+		INSERT INTO transactions (user_id, usage_log_id, type, amount, balance_after, remark)
+		VALUES ($1, $2, 'adjust', $3, $4, $5)
+		RETURNING id`,
+		userID, nn64(usageLogID), amount, balanceAfter, nn(remark)).Scan(&id)
+	if err != nil {
+		return fmt.Errorf("repo: insert adjust ledger row: %w", err)
+	}
+	return nil
+}
+
+// InsertAdjust (non-transactional form for admin flows that own their tx
+// differently) — kept unexported until needed.
 // InsertConsumeTx writes the consume row of design 3.4 step 7 inside the
 // caller's transaction: amount carries the sign (negative), balanceAfter is
 // the value the atomic deduct RETURNED (never re-read), usageLogID links the

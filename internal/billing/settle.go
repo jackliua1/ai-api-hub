@@ -86,10 +86,12 @@ type SettleResult struct {
 	UsageLogID   int64
 }
 
-// ArrearsStore marks the hard gate of design 3.4; the Redis implementation
-// is RedisArrearsStore below.
+// ArrearsStore marks and clears the hard gate of design 3.4; the Redis
+// implementation is RedisArrearsStore below. Clear is the collect/waive
+// side of the state machine (M3 settlements).
 type ArrearsStore interface {
 	MarkArrears(ctx context.Context, uid int64) error
+	ClearArrears(ctx context.Context, uid int64) error
 }
 
 // RedisArrearsStore sets user_arrears:{uid} without a TTL.
@@ -109,6 +111,17 @@ func (s *RedisArrearsStore) MarkArrears(ctx context.Context, uid int64) error {
 	}
 	if err := s.rdb.Set(ctx, arrearsKey(uid), 1, 0).Err(); err != nil {
 		return fmt.Errorf("billing: mark arrears uid=%d: %w", uid, err)
+	}
+	return nil
+}
+
+// ClearArrears removes the gate flag (design 3.4: collect/waive 成功后 DEL).
+func (s *RedisArrearsStore) ClearArrears(ctx context.Context, uid int64) error {
+	if s.rdb == nil {
+		return errors.New("billing: arrears store needs a redis client")
+	}
+	if err := s.rdb.Del(ctx, arrearsKey(uid)).Err(); err != nil {
+		return fmt.Errorf("billing: clear arrears uid=%d: %w", uid, err)
 	}
 	return nil
 }
