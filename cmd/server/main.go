@@ -102,6 +102,20 @@ func run() error {
 
 // buildEngine assembles the business services on top of the live
 // dependencies and wires the full HTTP surface through internal/router.
+// publicStatus adapts the stats repo + rule cache to the /api/status read.
+type publicStatus struct {
+	stats *repo.StatsRepository
+	rules *billing.RuleCache
+}
+
+func (p publicStatus) Availability24h(ctx context.Context) (float64, error) {
+	return p.stats.Availability24h(ctx)
+}
+
+func (p publicStatus) ActiveRulesNow(ctx context.Context) ([]billing.PriceRule, error) {
+	return p.rules.ActiveRules(ctx)
+}
+
 func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Client) (*gin.Engine, error) {
 	sessions := auth.NewRedisSessionStore(redisClient)
 	tokens, err := auth.NewTokenService(cfg.JWTSecret, sessions, 0)
@@ -124,6 +138,8 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 	if err != nil {
 		return nil, err
 	}
+
+	statsRepo := repo.NewStatsRepository(pool)
 
 	// The /v1 pipeline (design section 3.1): one proxy, one forwarder, and
 	// the shared Redis-backed guards. Key lifecycle changes invalidate the
@@ -148,13 +164,17 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 	)
 
 	return router.New(router.Deps{
-		Auth:     authSvc,
-		Tokens:   tokens,
-		Sessions: sessions,
-		Keys:     keySvc,
-		Orders:   ordersvc.New(repo.NewOrderRepository(pool), pool),
-		V1:       v1,
-		V1Authn:  gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears),
+		Auth:        authSvc,
+		Tokens:      tokens,
+		Sessions:    sessions,
+		Keys:        keySvc,
+		Orders:      ordersvc.New(repo.NewOrderRepository(pool), pool),
+		Panel:       repo.NewUserPanelRepository(pool),
+		Prices:      repo.NewModelPriceRepository(pool),
+		Rules:       rules,
+		PublicStats: publicStatus{stats: statsRepo, rules: rules},
+		V1:          v1,
+		V1Authn:     gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears),
 		V1Models: openaihandler.ModelsDeps{
 			Prices: repo.NewModelPriceRepository(pool),
 			Rules:  rules,

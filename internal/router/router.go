@@ -15,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"ai-api-hub/internal/billing"
 	"ai-api-hub/internal/gateway"
 	handler "ai-api-hub/internal/handler"
 	adminhandler "ai-api-hub/internal/handler/admin"
@@ -88,6 +89,7 @@ type Deps struct {
 
 	// Orders serves the user-side recharge endpoints; nil disables them.
 	Orders handleruser.OrderService
+	Panel  handleruser.PanelRepo
 
 	// Admin services; nil disables the admin panel (plain router tests).
 	Providers     adminhandler.ProviderRepo
@@ -104,6 +106,9 @@ type Deps struct {
 	AuditQuery    *repo.AuditQueryRepository
 	RequestSearch *repo.RequestSearchRepository
 	Stats         adminhandler.StatsReader
+	Prices        *repo.ModelPriceRepository
+	Rules         *billing.RuleCache
+	PublicStats   handleruser.StatusReader
 	Admin         adminhandler.Auditor
 }
 
@@ -128,6 +133,12 @@ func New(d Deps) *gin.Engine {
 	r.POST("/api/auth/register", handler.Register(d.Auth, d.Tokens))
 	if d.PublicAnnc != nil {
 		r.GET("/api/announcements", handleruser.PublicAnnouncements(d.PublicAnnc))
+	}
+	if d.Prices != nil {
+		r.GET("/api/prices", handleruser.PublicPrices(d.Prices, d.Rules))
+	}
+	if d.PublicStats != nil {
+		r.GET("/api/status", handleruser.PublicStatus(d.PublicStats))
 	}
 	r.POST("/api/auth/login", handler.Login(d.Auth, d.Tokens))
 
@@ -157,6 +168,12 @@ func New(d Deps) *gin.Engine {
 		authed.GET("/api/user/orders", handleruser.ListOrders(d.Orders))
 		authed.POST("/api/user/orders", handleruser.CreateOrder(d.Orders))
 		authed.POST("/api/user/orders/:id/cancel", handleruser.CancelOrder(d.Orders))
+	}
+	if d.Panel != nil {
+		authed.GET("/api/user/usage", handleruser.UserUsage(d.Panel))
+		authed.GET("/api/user/transactions", handleruser.UserTransactions(d.Panel))
+		authed.GET("/api/user/requests", handleruser.UserRequests(d.Panel))
+		authed.GET("/api/user/export", handleruser.ExportCSV(d.Panel))
 	}
 
 	// OpenAI-compatible domain (design section 5.1): sk-key authenticated,
