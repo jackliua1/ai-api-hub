@@ -30,6 +30,7 @@ import (
 	_ "ai-api-hub/internal/provider/openaicompat" // register the default adapter
 	"ai-api-hub/internal/repo"
 	"ai-api-hub/internal/router"
+	"ai-api-hub/internal/scheduler"
 	"ai-api-hub/internal/service/apikey"
 	"ai-api-hub/internal/service/auth"
 )
@@ -102,6 +103,19 @@ func run() error {
 
 // buildEngine assembles the business services on top of the live
 // dependencies and wires the full HTTP surface through internal/router.
+// probeAdapter converts the admin channel tester into the scheduler's probe.
+type probeAdapter struct {
+	tester *adminsvc.ChannelTester
+}
+
+func (p probeAdapter) Test(ctx context.Context, channelID int64) (bool, int64, error) {
+	result, err := p.tester.Test(ctx, channelID)
+	if err != nil {
+		return false, 0, err
+	}
+	return result.OK, result.LatencyMs, nil
+}
+
 // publicStatus adapts the stats repo + rule cache to the /api/status read.
 type publicStatus struct {
 	stats *repo.StatsRepository
@@ -162,6 +176,20 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 		rules, freezer, settler,
 		repo.NewAlertRepository(pool),
 	)
+
+	// Background jobs of design 3.8 (channel health / order timeout /
+	// freeze sweep / balance placeholder), Redis-lock coordinated. Tied to
+	// no request context; process shutdown tears the goroutines down.
+	scheduler.Start(context.Background(), scheduler.Deps{
+		Redis: redisClient,
+		Pool:  pool,
+		Probes: scheduler.NewHealthInspector(
+			redisClient, pool,
+			probeAdapter{tester: adminsvc.NewChannelTester(pool, encryptKey)},
+			50, 10,
+		),
+		Webhook: os.Getenv("ALERT_WEBHOOK_URL"),
+	})
 
 	return router.New(router.Deps{
 		Auth:        authSvc,
