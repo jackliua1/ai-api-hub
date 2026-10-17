@@ -84,6 +84,9 @@ type Deps struct {
 	// V1Models carries the /v1/models read dependencies.
 	V1Models openaihandler.ModelsDeps
 
+	// Orders serves the user-side recharge endpoints; nil disables them.
+	Orders handleruser.OrderService
+
 	// Admin services; nil disables the admin panel (plain router tests).
 	Providers adminhandler.ProviderRepo
 	Channels  adminhandler.ChannelService
@@ -127,6 +130,11 @@ func New(d Deps) *gin.Engine {
 	authed.POST("/api/user/keys", handleruser.IssueKey(d.Keys))
 	authed.PUT("/api/user/keys/:id", handleruser.UpdateKey(d.Keys))
 	authed.DELETE("/api/user/keys/:id", handleruser.RevokeKey(d.Keys))
+	if d.Orders != nil {
+		authed.GET("/api/user/orders", handleruser.ListOrders(d.Orders))
+		authed.POST("/api/user/orders", handleruser.CreateOrder(d.Orders))
+		authed.POST("/api/user/orders/:id/cancel", handleruser.CancelOrder(d.Orders))
+	}
 
 	// OpenAI-compatible domain (design section 5.1): sk-key authenticated,
 	// NOT the JWT group. Nginx already streams /v1/ unbuffered.

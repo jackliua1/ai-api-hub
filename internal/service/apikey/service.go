@@ -32,6 +32,7 @@ import (
 	"time"
 
 	"ai-api-hub/internal/apperr"
+	"ai-api-hub/internal/contract"
 	"ai-api-hub/internal/repo"
 )
 
@@ -65,16 +66,6 @@ const (
 	// enough to stay a cheap read on the gateway hot path.
 	EntryColumnLimit = 255
 )
-
-// Page is the site-wide pagination envelope of design section 5.0:
-// data = {items, total, page, page_size}. Items is never nil, so an empty
-// list serializes as `[]` and not as `null`.
-type Page[T any] struct {
-	Items    []T `json:"items"`
-	Total    int `json:"total"`
-	Page     int `json:"page"`
-	PageSize int `json:"page_size"`
-}
 
 // APIKey is the client-facing view of one key — the shared field set of
 // design section 5.6, used verbatim by list items and by the issuance
@@ -235,35 +226,35 @@ func (s *Service) Issue(ctx context.Context, userID int64, in IssueInput) (APIKe
 // pagination envelope. Revoked keys remain listed — they carry the status
 // badge and keep the historical attribution alive (design 4.2). The response
 // can only contain APIKey views, so no plaintext or hash can escape.
-func (s *Service) List(ctx context.Context, userID int64, page, pageSize int) (Page[APIKey], error) {
+func (s *Service) List(ctx context.Context, userID int64, page, pageSize int) (contract.Page[APIKey], error) {
 	if err := requireUser(userID); err != nil {
-		return Page[APIKey]{}, err
+		return contract.Page[APIKey]{}, err
 	}
 	if page < 1 {
-		return Page[APIKey]{}, apperr.New(apperr.CodeMissingParam).
+		return contract.Page[APIKey]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数非法：page 须从 1 开始").
 			WithCause(fmt.Errorf("page = %d", page))
 	}
 	if pageSize < 1 {
-		return Page[APIKey]{}, apperr.New(apperr.CodeMissingParam).
+		return contract.Page[APIKey]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数非法：page_size 须为正整数").
 			WithCause(fmt.Errorf("page_size = %d", pageSize))
 	}
 	if pageSize > MaxPageSize {
-		return Page[APIKey]{}, apperr.New(apperr.CodeMissingParam).
+		return contract.Page[APIKey]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage(fmt.Sprintf("参数非法：page_size 上限 %d", MaxPageSize)).
 			WithCause(fmt.Errorf("page_size = %d", pageSize))
 	}
 
 	rows, total, err := s.store.List(ctx, userID, pageSize, (page-1)*pageSize)
 	if err != nil {
-		return Page[APIKey]{}, apperr.New(apperr.CodeInternal).WithCause(err)
+		return contract.Page[APIKey]{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}
 	items := make([]APIKey, 0, len(rows))
 	for _, row := range rows {
 		items = append(items, toView(row))
 	}
-	return Page[APIKey]{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
+	return contract.Page[APIKey]{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
 // Update applies the full replacement state of PUT /api/user/keys/:id:

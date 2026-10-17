@@ -18,7 +18,9 @@ import (
 
 	adminhandler "ai-api-hub/internal/handler/admin"
 	openaihandler "ai-api-hub/internal/handler/openai"
+	handleruser "ai-api-hub/internal/handler/user"
 	adminsvc "ai-api-hub/internal/service/admin"
+	ordersvc "ai-api-hub/internal/service/order"
 
 	"ai-api-hub/internal/billing"
 	"ai-api-hub/internal/config"
@@ -107,6 +109,8 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 		return nil, err
 	}
 
+	handleruser.UploadRoot = "uploads" // §6: 凭证存 uploads/,Nginx 只读托管
+
 	// register_mode lives in the settings table of design section 4.10,
 	// which lands after M1; until then open registration is the static
 	// default (auth.Service treats a nil provider the same way).
@@ -148,6 +152,7 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 		Tokens:   tokens,
 		Sessions: sessions,
 		Keys:     keySvc,
+		Orders:   ordersvc.New(repo.NewOrderRepository(pool), pool),
 		V1:       v1,
 		V1Authn:  gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears),
 		V1Models: openaihandler.ModelsDeps{

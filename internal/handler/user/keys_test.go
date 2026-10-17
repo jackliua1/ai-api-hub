@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ai-api-hub/internal/apperr"
+	"ai-api-hub/internal/contract"
 	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/service/apikey"
@@ -45,7 +46,7 @@ type stubKeys struct {
 	listUID  int64
 	listPage int
 	listSize int
-	listRes  apikey.Page[apikey.APIKey]
+	listRes  contract.Page[apikey.APIKey]
 	listErr  error
 	lists    int
 
@@ -83,7 +84,7 @@ func (s *stubKeys) Issue(_ context.Context, userID int64, in apikey.IssueInput) 
 	return s.issueKey, testPlaintext, s.issueErr
 }
 
-func (s *stubKeys) List(_ context.Context, userID int64, page, pageSize int) (apikey.Page[apikey.APIKey], error) {
+func (s *stubKeys) List(_ context.Context, userID int64, page, pageSize int) (contract.Page[apikey.APIKey], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lists++
@@ -193,7 +194,7 @@ var design56KeySet = []string{
 
 func TestIssueKeyReturnsPlaintextExactlyOnce(t *testing.T) {
 	svc := newStubKeys()
-	svc.listRes = apikey.Page[apikey.APIKey]{Items: []apikey.APIKey{svc.issueKey}, Total: 1, Page: 1, PageSize: 20}
+	svc.listRes = contract.Page[apikey.APIKey]{Items: []apikey.APIKey{svc.issueKey}, Total: 1, Page: 1, PageSize: 20}
 	r := newRouter(svc, true)
 
 	w, env := do(t, r, http.MethodPost, "/api/user/keys", `{"name":"prod"}`)
@@ -287,7 +288,7 @@ func TestIssueKeyMapsServiceErrorsToTheEnvelope(t *testing.T) {
 
 func TestListKeysEnvelopeAndDefaults(t *testing.T) {
 	svc := newStubKeys()
-	svc.listRes = apikey.Page[apikey.APIKey]{
+	svc.listRes = contract.Page[apikey.APIKey]{
 		Items:    []apikey.APIKey{svc.issueKey},
 		Total:    1,
 		Page:     1,

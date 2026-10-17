@@ -94,10 +94,10 @@ func (r *OrderRepository) Transition(ctx context.Context, id int64, from, to str
 	o, err := scanOrder(r.pool.QueryRow(ctx, `
 		UPDATE orders SET status = $3,
 		       confirmed_by = COALESCE($4, confirmed_by),
-		       confirmed_at = CASE WHEN $3 = 'confirmed' THEN now() ELSE confirmed_at END,
+		       confirmed_at = CASE WHEN $6::text = 'confirmed' THEN now() ELSE confirmed_at END,
 		       reject_reason = COALESCE($5, reject_reason)
 		WHERE id = $1 AND status = $2
-		RETURNING `+orderColumns, id, from, to, confirmedBy, rejectReason))
+		RETURNING `+orderColumns, id, from, to, confirmedBy, rejectReason, to))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Order{}, ErrOrderConflict
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"ai-api-hub/internal/apperr"
+	"ai-api-hub/internal/contract"
 	"ai-api-hub/internal/httpx"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/service/apikey"
@@ -39,7 +40,7 @@ const (
 // view) keep the design 5.6 field names in one place: the service package.
 type KeyService interface {
 	Issue(ctx context.Context, userID int64, in apikey.IssueInput) (apikey.APIKey, string, error)
-	List(ctx context.Context, userID int64, page, pageSize int) (apikey.Page[apikey.APIKey], error)
+	List(ctx context.Context, userID int64, page, pageSize int) (contract.Page[apikey.APIKey], error)
 	Update(ctx context.Context, userID, keyID int64, in apikey.UpdateInput) error
 	Revoke(ctx context.Context, userID, keyID int64) error
 }
