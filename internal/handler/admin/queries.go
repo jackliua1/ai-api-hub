@@ -11,15 +11,36 @@ import (
 	"ai-api-hub/internal/contract"
 	"ai-api-hub/internal/httpx"
 	"ai-api-hub/internal/repo"
+	adminsvc "ai-api-hub/internal/service/admin"
 )
 
-// MountQueries attaches the audit/request read routes.
-func MountQueries(g *gin.RouterGroup, audit *repo.AuditQueryRepository, requests *repo.RequestSearchRepository) {
+// MountQueries attaches the audit/request read routes plus the channel
+// connectivity probe (design 5.3: POST /channels/:id/test).
+func MountQueries(g *gin.RouterGroup, audit *repo.AuditQueryRepository,
+	requests *repo.RequestSearchRepository, tester *adminsvc.ChannelTester) {
 	if audit != nil {
 		g.GET("/audit-logs", listAuditLogs(audit))
 	}
 	if requests != nil {
 		g.GET("/requests", searchRequests(requests))
+	}
+	if tester != nil {
+		g.POST("/channels/:id/test", testChannel(tester))
+	}
+}
+
+func testChannel(tester *adminsvc.ChannelTester) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := pathID(c)
+		if !ok {
+			return
+		}
+		result, err := tester.Test(c.Request.Context(), id)
+		if err != nil {
+			httpx.Error(c, err)
+			return
+		}
+		httpx.OK(c, result)
 	}
 }
 

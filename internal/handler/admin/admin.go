@@ -36,6 +36,7 @@ type AdminDeps struct {
 	AuditQuery    *repo.AuditQueryRepository
 	RequestSearch *repo.RequestSearchRepository
 	Stats         StatsReader
+	ChannelTest   *adminsvc.ChannelTester
 }
 
 // Auditor is the shared audit trail writer of the admin handlers: it

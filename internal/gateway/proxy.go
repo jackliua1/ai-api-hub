@@ -78,6 +78,10 @@ func NewProxy() *Proxy {
 	return &Proxy{client: &http.Client{Transport: transport}}
 }
 
+// Client exposes the pooled HTTP client for the one-off probes (channel
+// connectivity test) that bypass the failover loop.
+func (p *Proxy) Client() *http.Client { return p.client }
+
 // Forwarder runs the failover loop on top of a Proxy.
 type Forwarder struct {
 	proxy   *Proxy

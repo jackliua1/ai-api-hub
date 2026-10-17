@@ -106,6 +106,7 @@ type Deps struct {
 	AuditQuery    *repo.AuditQueryRepository
 	RequestSearch *repo.RequestSearchRepository
 	Stats         adminhandler.StatsReader
+	ChannelTest   *adminsvc.ChannelTester
 	Prices        *repo.ModelPriceRepository
 	Rules         *billing.RuleCache
 	PublicStats   handleruser.StatusReader
@@ -156,7 +157,7 @@ func New(d Deps) *gin.Engine {
 		Users: d.Users, AdminKeys: d.AdminKeys,
 		Invites: d.Invites, Announce: d.Announce, Settings: d.Settings,
 		Auditor:    d.Admin,
-		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch, Stats: d.Stats,
+		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch, Stats: d.Stats, ChannelTest: d.ChannelTest,
 	})
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
@@ -223,7 +224,7 @@ func MountAdmin(admin *gin.RouterGroup, deps adminhandler.AdminDeps) {
 	}
 	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor)
 	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings)
-	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch)
+	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch, deps.ChannelTest)
 	adminhandler.MountStats(admin, deps.Stats)
 	if deps.Settlements != nil {
 		admin.GET("/settlements", adminhandler.ListSettlements(deps.Settlements))

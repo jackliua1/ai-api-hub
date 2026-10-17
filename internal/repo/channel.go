@@ -94,6 +94,22 @@ func (r *ChannelRepository) GetByID(ctx context.Context, id int64) (Channel, err
 	return c, err
 }
 
+// AdapterFor looks up the provider's adapter type for this channel — the
+// connectivity probe resolves the adapter through it (design 3.3).
+func (r *ChannelRepository) AdapterFor(ctx context.Context, channelID int64) (string, error) {
+	var adapter string
+	err := r.pool.QueryRow(ctx, `
+		SELECT p.adapter FROM channels ch JOIN providers p ON p.id = ch.provider_id
+		WHERE ch.id = $1`, channelID).Scan(&adapter)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("repo: adapter for channel %d: %w", channelID, ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("repo: adapter lookup: %w", err)
+	}
+	return adapter, nil
+}
+
 // ListByProvider returns the channels of one provider, oldest first.
 func (r *ChannelRepository) ListByProvider(ctx context.Context, providerID int64) ([]Channel, error) {
 	return r.listWhere(ctx, `WHERE provider_id = $1`, providerID)
