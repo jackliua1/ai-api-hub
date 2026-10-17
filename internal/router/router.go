@@ -22,6 +22,7 @@ import (
 	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/repo"
+	"ai-api-hub/internal/service/apikey"
 	"ai-api-hub/internal/service/auth"
 )
 
@@ -93,6 +94,8 @@ type Deps struct {
 	Pricing     *adminhandler.Pricing
 	AdminOrders adminhandler.OrderAdminService
 	Settlements adminhandler.SettlementService
+	Users       adminhandler.UsersAdminService
+	AdminKeys   *apikey.Service
 	Admin       adminhandler.Auditor
 }
 
@@ -125,7 +128,7 @@ func New(d Deps) *gin.Engine {
 
 	// Admin panel (design section 5.3): JWT + role=admin. Task 16 mounts
 	// the model/price/rule handlers on the same group.
-	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Pricing, d.AdminOrders, d.Settlements, d.Admin)
+	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Pricing, d.AdminOrders, d.Settlements, d.Users, d.AdminKeys, d.Admin)
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
@@ -162,7 +165,7 @@ func New(d Deps) *gin.Engine {
 func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
 	channels adminhandler.ChannelService, pricing *adminhandler.Pricing,
 	adminOrders adminhandler.OrderAdminService, settlements adminhandler.SettlementService,
-	auditor adminhandler.Auditor) {
+	users adminhandler.UsersAdminService, adminKeys *apikey.Service, auditor adminhandler.Auditor) {
 	if providers != nil {
 		admin.GET("/providers", adminhandler.ListProviders(providers))
 		admin.POST("/providers", adminhandler.CreateProvider(providers, auditor))
@@ -186,6 +189,7 @@ func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
 		admin.POST("/orders/:id/confirm", adminhandler.ConfirmOrder(adminOrders, auditor))
 		admin.POST("/orders/:id/reject", adminhandler.RejectOrder(adminOrders, auditor))
 	}
+	adminhandler.MountUsers(admin, users, adminKeys, auditor)
 	if settlements != nil {
 		admin.GET("/settlements", adminhandler.ListSettlements(settlements))
 		admin.POST("/settlements/:id/collect", adminhandler.CollectSettlement(settlements, auditor))

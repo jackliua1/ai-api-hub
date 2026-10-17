@@ -60,7 +60,7 @@ func newPricingHarness(t *testing.T) (harness, *billing.RuleCache) {
 		adminsvc.NewChannelService(repo.NewChannelRepository(h.pool),
 			repo.NewProviderRepository(h.pool), h.audit, fakeBreakerReset{},
 			func(plaintext string) (string, error) { return "sealed:" + plaintext, nil }),
-		pricing, nil, nil, admin.Auditor{Audit: h.audit})
+		pricing, nil, nil, nil, nil, admin.Auditor{Audit: h.audit})
 	h.engine = r
 	return h, rules
 }

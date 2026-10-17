@@ -175,6 +175,8 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 		},
 		AdminOrders: ordersvc.NewAdmin(repo.NewOrderRepository(pool), pool, repo.NewAuditRepository(pool)),
 		Settlements: billing.NewSettlements(pool, arrears, repo.NewAuditRepository(pool)),
+		Users:       adminsvc.NewUsers(pool, repo.NewAuditRepository(pool), tokens),
+		AdminKeys:   keySvc,
 		Admin:       adminhandler.Auditor{Audit: repo.NewAuditRepository(pool)},
 		Probes: []router.Probe{
 			{Name: "postgres", Ping: pool.Ping},
