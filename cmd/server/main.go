@@ -111,13 +111,13 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 
 	handleruser.UploadRoot = "uploads" // §6: 凭证存 uploads/,Nginx 只读托管
 
-	// register_mode lives in the settings table of design section 4.10,
-	// which lands after M1; until then open registration is the static
-	// default (auth.Service treats a nil provider the same way).
+	// register_mode and the arrears switch live in the settings table
+	// (design 4.10), read through the 30s-cached reader.
+	settingsReader := adminsvc.NewReader(repo.NewSettingRepository(pool), redisClient)
 	authSvc := auth.New(
 		repo.NewUserRepository(pool),
 		auth.NewRedisFailureStore(redisClient, 0),
-		nil,
+		settingsReader.RegisterMode,
 		&auth.Config{Sessions: tokens},
 	)
 	encryptKey, err := crypto.KeyFromString(cfg.EncryptKey)
@@ -136,7 +136,7 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 	freezer := billing.NewFreezer(redisClient)
 	settler := billing.NewSettler(pool, freezer, arrears)
 	v1 := gateway.NewService(
-		gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears),
+		gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), redisClient, arrears).WithArrearsSwitch(settingsReader),
 		gateway.NewLimiter(redisClient),
 		gateway.NewRouteSelector(repo.NewModelRouteRepository(pool)),
 		gateway.NewPicker(breaker, gateway.NewChannelThrottle(redisClient)),
@@ -177,6 +177,10 @@ func buildEngine(cfg config.Config, pool *pgxpool.Pool, redisClient *redis.Clien
 		Settlements: billing.NewSettlements(pool, arrears, repo.NewAuditRepository(pool)),
 		Users:       adminsvc.NewUsers(pool, repo.NewAuditRepository(pool), tokens),
 		AdminKeys:   keySvc,
+		Invites:     adminhandler.NewInvites(repo.NewInviteAdminRepository(pool), pool),
+		Announce:    adminhandler.NewAnnouncements(repo.NewAnnouncementRepository(pool)),
+		PublicAnnc:  adminhandler.NewAnnouncements(repo.NewAnnouncementRepository(pool)),
+		Settings:    adminsvc.NewSettings(repo.NewSettingRepository(pool), repo.NewAuditRepository(pool), redisClient),
 		Admin:       adminhandler.Auditor{Audit: repo.NewAuditRepository(pool)},
 		Probes: []router.Probe{
 			{Name: "postgres", Ping: pool.Ping},

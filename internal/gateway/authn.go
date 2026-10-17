@@ -63,17 +63,30 @@ type CacheStore interface {
 	Set(ctx context.Context, key string, value any, ttl time.Duration) *redis.StatusCmd
 }
 
+// ArrearsSwitch reports whether the 欠费拦截开关 is on (settings
+// arrears_block, default on); *admin.Reader implements it at runtime.
+type ArrearsSwitch interface {
+	ArrearsBlock(ctx context.Context) bool
+}
+
 // KeyAuthn authenticates sk- keys for the /v1 routes.
 type KeyAuthn struct {
-	lookup  KeyLookup
-	cache   CacheStore
-	arrears ArrearsChecker
+	lookup   KeyLookup
+	cache    CacheStore
+	arrears  ArrearsChecker
+	switcher ArrearsSwitch // nil = always enforce (the default)
 }
 
 // NewKeyAuthn builds the authenticator. lookup must not be nil; cache may be
 // nil (every request then reads the database — tests and degraded mode).
 func NewKeyAuthn(lookup KeyLookup, cache CacheStore, arrears ArrearsChecker) *KeyAuthn {
 	return &KeyAuthn{lookup: lookup, cache: cache, arrears: arrears}
+}
+
+// WithArrearsSwitch attaches the settings-driven gate (chainable).
+func (a *KeyAuthn) WithArrearsSwitch(sw ArrearsSwitch) *KeyAuthn {
+	a.switcher = sw
+	return a
 }
 
 // Authenticate runs the full check chain of design 3.1/3.5/3.4/5.4 in order:
@@ -122,14 +135,22 @@ func (a *KeyAuthn) Authenticate(ctx context.Context, plaintextKey, clientIP, mod
 			WithCause(fmt.Errorf("gateway: user %d status %q", key.UserID, key.UserStatus))
 	}
 	if a.arrears != nil {
-		blocked, err := a.arrears.IsArrears(ctx, key.UserID)
-		if err != nil {
-			return AuthedKey{}, apperr.New(apperr.CodeInternal).WithCause(err)
+		// The settings switch gates the enforcement (design 3.4: 开关关则仅
+		// 展示不限流); a switch read error fails closed (enforce).
+		enforce := true
+		if a.switcher != nil {
+			enforce = a.switcher.ArrearsBlock(ctx)
 		}
-		if blocked {
-			return AuthedKey{}, apperr.New(apperr.CodeInsufficientBalance).
-				WithMessage("账户存在欠费记录，请联系管理员处理").
-				WithCause(fmt.Errorf("gateway: user %d is in arrears", key.UserID))
+		if enforce {
+			blocked, err := a.arrears.IsArrears(ctx, key.UserID)
+			if err != nil {
+				return AuthedKey{}, apperr.New(apperr.CodeInternal).WithCause(err)
+			}
+			if blocked {
+				return AuthedKey{}, apperr.New(apperr.CodeInsufficientBalance).
+					WithMessage("账户存在欠费记录，请联系管理员处理").
+					WithCause(fmt.Errorf("gateway: user %d is in arrears", key.UserID))
+			}
 		}
 	}
 	if !ipAllowed(key.IPWhitelist, clientIP) {

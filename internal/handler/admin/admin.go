@@ -13,7 +13,25 @@ import (
 
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/repo"
+	adminsvc "ai-api-hub/internal/service/admin"
+	"ai-api-hub/internal/service/apikey"
 )
+
+// AdminDeps is the complete admin panel dependency set — one struct so the
+// mount signature stops growing with every M3 endpoint group.
+type AdminDeps struct {
+	Providers   ProviderRepo
+	Channels    ChannelService
+	Pricing     *Pricing
+	AdminOrders OrderAdminService
+	Settlements SettlementService
+	Users       UsersAdminService
+	AdminKeys   *apikey.Service
+	Invites     *InvitesService
+	Announce    *AnnouncementsService
+	Settings    *adminsvc.SettingsService
+	Auditor     Auditor
+}
 
 // Auditor is the shared audit trail writer of the admin handlers: it
 // captures the admin id from the verified claims and never lets a failed

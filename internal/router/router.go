@@ -22,6 +22,7 @@ import (
 	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/repo"
+	adminsvc "ai-api-hub/internal/service/admin"
 	"ai-api-hub/internal/service/apikey"
 	"ai-api-hub/internal/service/auth"
 )
@@ -96,6 +97,10 @@ type Deps struct {
 	Settlements adminhandler.SettlementService
 	Users       adminhandler.UsersAdminService
 	AdminKeys   *apikey.Service
+	Invites     *adminhandler.InvitesService
+	Announce    *adminhandler.AnnouncementsService
+	Settings    *adminsvc.SettingsService
+	PublicAnnc  *adminhandler.AnnouncementsService
 	Admin       adminhandler.Auditor
 }
 
@@ -118,6 +123,9 @@ func New(d Deps) *gin.Engine {
 
 	// Public: the authentication entry points (design section 5.2).
 	r.POST("/api/auth/register", handler.Register(d.Auth, d.Tokens))
+	if d.PublicAnnc != nil {
+		r.GET("/api/announcements", handleruser.PublicAnnouncements(d.PublicAnnc))
+	}
 	r.POST("/api/auth/login", handler.Login(d.Auth, d.Tokens))
 
 	// Authenticated: everything that must know who is calling. The
@@ -128,7 +136,13 @@ func New(d Deps) *gin.Engine {
 
 	// Admin panel (design section 5.3): JWT + role=admin. Task 16 mounts
 	// the model/price/rule handlers on the same group.
-	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), d.Providers, d.Channels, d.Pricing, d.AdminOrders, d.Settlements, d.Users, d.AdminKeys, d.Admin)
+	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), adminhandler.AdminDeps{
+		Providers: d.Providers, Channels: d.Channels, Pricing: d.Pricing,
+		AdminOrders: d.AdminOrders, Settlements: d.Settlements,
+		Users: d.Users, AdminKeys: d.AdminKeys,
+		Invites: d.Invites, Announce: d.Announce, Settings: d.Settings,
+		Auditor: d.Admin,
+	})
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
@@ -162,38 +176,36 @@ func New(d Deps) *gin.Engine {
 // MountAdmin attaches the /api/admin handler set to an already-guarded
 // group (the caller owns the Authenticate+AdminOnly chain). Nil dependencies
 // mount nothing, so partial deployments stay routable.
-func MountAdmin(admin *gin.RouterGroup, providers adminhandler.ProviderRepo,
-	channels adminhandler.ChannelService, pricing *adminhandler.Pricing,
-	adminOrders adminhandler.OrderAdminService, settlements adminhandler.SettlementService,
-	users adminhandler.UsersAdminService, adminKeys *apikey.Service, auditor adminhandler.Auditor) {
-	if providers != nil {
-		admin.GET("/providers", adminhandler.ListProviders(providers))
-		admin.POST("/providers", adminhandler.CreateProvider(providers, auditor))
-		admin.GET("/providers/:id", adminhandler.GetProvider(providers))
-		admin.PUT("/providers/:id", adminhandler.UpdateProvider(providers, auditor))
-		admin.DELETE("/providers/:id", adminhandler.DeleteProvider(providers, auditor))
+func MountAdmin(admin *gin.RouterGroup, deps adminhandler.AdminDeps) {
+	if deps.Providers != nil {
+		admin.GET("/providers", adminhandler.ListProviders(deps.Providers))
+		admin.POST("/providers", adminhandler.CreateProvider(deps.Providers, deps.Auditor))
+		admin.GET("/providers/:id", adminhandler.GetProvider(deps.Providers))
+		admin.PUT("/providers/:id", adminhandler.UpdateProvider(deps.Providers, deps.Auditor))
+		admin.DELETE("/providers/:id", adminhandler.DeleteProvider(deps.Providers, deps.Auditor))
 	}
-	if channels != nil {
-		admin.GET("/channels", adminhandler.ListChannels(channels))
-		admin.POST("/channels", adminhandler.CreateChannel(channels, auditor))
-		admin.GET("/channels/:id", adminhandler.GetChannel(channels))
-		admin.PUT("/channels/:id", adminhandler.UpdateChannel(channels, auditor))
-		admin.DELETE("/channels/:id", adminhandler.DeleteChannel(channels, auditor))
-		admin.POST("/channels/:id/enable", adminhandler.EnableChannel(channels, auditor))
+	if deps.Channels != nil {
+		admin.GET("/channels", adminhandler.ListChannels(deps.Channels))
+		admin.POST("/channels", adminhandler.CreateChannel(deps.Channels, deps.Auditor))
+		admin.GET("/channels/:id", adminhandler.GetChannel(deps.Channels))
+		admin.PUT("/channels/:id", adminhandler.UpdateChannel(deps.Channels, deps.Auditor))
+		admin.DELETE("/channels/:id", adminhandler.DeleteChannel(deps.Channels, deps.Auditor))
+		admin.POST("/channels/:id/enable", adminhandler.EnableChannel(deps.Channels, deps.Auditor))
 	}
-	if pricing != nil {
-		pricing.Mount(admin)
+	if deps.Pricing != nil {
+		deps.Pricing.Mount(admin)
 	}
-	if adminOrders != nil {
-		admin.GET("/orders", adminhandler.ListOrdersAdmin(adminOrders))
-		admin.POST("/orders/:id/confirm", adminhandler.ConfirmOrder(adminOrders, auditor))
-		admin.POST("/orders/:id/reject", adminhandler.RejectOrder(adminOrders, auditor))
+	if deps.AdminOrders != nil {
+		admin.GET("/orders", adminhandler.ListOrdersAdmin(deps.AdminOrders))
+		admin.POST("/orders/:id/confirm", adminhandler.ConfirmOrder(deps.AdminOrders, deps.Auditor))
+		admin.POST("/orders/:id/reject", adminhandler.RejectOrder(deps.AdminOrders, deps.Auditor))
 	}
-	adminhandler.MountUsers(admin, users, adminKeys, auditor)
-	if settlements != nil {
-		admin.GET("/settlements", adminhandler.ListSettlements(settlements))
-		admin.POST("/settlements/:id/collect", adminhandler.CollectSettlement(settlements, auditor))
-		admin.POST("/settlements/:id/waive", adminhandler.WaiveSettlement(settlements, auditor))
+	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor)
+	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings)
+	if deps.Settlements != nil {
+		admin.GET("/settlements", adminhandler.ListSettlements(deps.Settlements))
+		admin.POST("/settlements/:id/collect", adminhandler.CollectSettlement(deps.Settlements, deps.Auditor))
+		admin.POST("/settlements/:id/waive", adminhandler.WaiveSettlement(deps.Settlements, deps.Auditor))
 	}
 }
 

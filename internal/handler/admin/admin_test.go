@@ -61,7 +61,10 @@ func newHarness(t *testing.T) harness {
 		c.Next()
 	}
 	adminGroup := r.Group("/api/admin", claims)
-	router.MountAdmin(adminGroup, providers, channels, nil, nil, nil, nil, nil, adminhandler.Auditor{Audit: audit})
+	router.MountAdmin(adminGroup, adminhandler.AdminDeps{
+		Providers: providers, Channels: channels,
+		Auditor: adminhandler.Auditor{Audit: audit},
+	})
 	return harness{pool: pool, engine: r, audit: audit}
 }
 
@@ -201,7 +204,7 @@ func TestAdminRoutesRejectMissingClaims(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	adminGroup := r.Group("/api/admin", middleware.AdminOnly())
-	router.MountAdmin(adminGroup, stubProviders{}, nil, nil, nil, nil, nil, nil, adminhandler.Auditor{})
+	router.MountAdmin(adminGroup, adminhandler.AdminDeps{Providers: stubProviders{}})
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/admin/providers", nil))
 	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "40100") {

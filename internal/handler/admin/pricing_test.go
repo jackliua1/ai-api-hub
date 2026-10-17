@@ -56,11 +56,14 @@ func newPricingHarness(t *testing.T) (harness, *billing.RuleCache) {
 	}
 	r := gin.New()
 	adminGroup := r.Group("/api/admin", claims)
-	router.MountAdmin(adminGroup, repo.NewProviderRepository(h.pool),
-		adminsvc.NewChannelService(repo.NewChannelRepository(h.pool),
+	router.MountAdmin(adminGroup, admin.AdminDeps{
+		Providers: repo.NewProviderRepository(h.pool),
+		Channels: adminsvc.NewChannelService(repo.NewChannelRepository(h.pool),
 			repo.NewProviderRepository(h.pool), h.audit, fakeBreakerReset{},
 			func(plaintext string) (string, error) { return "sealed:" + plaintext, nil }),
-		pricing, nil, nil, nil, nil, admin.Auditor{Audit: h.audit})
+		Pricing: pricing,
+		Auditor: admin.Auditor{Audit: h.audit},
+	})
 	h.engine = r
 	return h, rules
 }
