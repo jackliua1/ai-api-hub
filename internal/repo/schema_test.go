@@ -45,6 +45,7 @@ func TestM2SchemaExists(t *testing.T) {
 	for _, table := range []string{
 		"providers", "channels", "channel_models", "model_prices",
 		"price_rules", "usage_logs", "alerts", "audit_logs",
+		"orders", "announcements", "settings",
 	} {
 		if _, err := pool.Exec(ctx, `SELECT * FROM `+table+` LIMIT 0`); err != nil {
 			t.Errorf("table %s missing or unreadable after migrations: %v", table, err)

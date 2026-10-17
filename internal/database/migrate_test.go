@@ -97,6 +97,9 @@ func resetSchema(t *testing.T, pool *pgxpool.Pool) {
 		"DROP TABLE IF EXISTS api_keys CASCADE",
 		"DROP TABLE IF EXISTS invites CASCADE",
 		"DROP TABLE IF EXISTS users CASCADE",
+		"DROP TABLE IF EXISTS orders CASCADE",
+		"DROP TABLE IF EXISTS announcements CASCADE",
+		"DROP TABLE IF EXISTS settings CASCADE",
 		"DROP TABLE IF EXISTS schema_migrations CASCADE",
 	}
 	for _, stmt := range stmts {
@@ -145,7 +148,7 @@ func TestRunMigrationsTwiceSecondRunIsNoOp(t *testing.T) {
 	}
 	first := appliedVersions(t, pool)
 	// Lexical order, one entry per applied file (0001_init + 0002_gateway_billing).
-	wantVersions := []string{"0001_init", "0002_gateway_billing"}
+	wantVersions := []string{"0001_init", "0002_gateway_billing", "0003_m3_operations"}
 	if !equalStrings(first, wantVersions) {
 		t.Fatalf("applied versions after first run = %v, want %v", first, wantVersions)
 	}
