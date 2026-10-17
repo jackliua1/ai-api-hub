@@ -158,6 +158,7 @@ func New(d Deps) *gin.Engine {
 		Invites: d.Invites, Announce: d.Announce, Settings: d.Settings,
 		Auditor:    d.Admin,
 		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch, Stats: d.Stats, ChannelTest: d.ChannelTest,
+		Panel: d.Panel,
 	})
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
@@ -222,7 +223,7 @@ func MountAdmin(admin *gin.RouterGroup, deps adminhandler.AdminDeps) {
 		admin.POST("/orders/:id/confirm", adminhandler.ConfirmOrder(deps.AdminOrders, deps.Auditor))
 		admin.POST("/orders/:id/reject", adminhandler.RejectOrder(deps.AdminOrders, deps.Auditor))
 	}
-	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor)
+	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor, deps.Panel)
 	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings)
 	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch, deps.ChannelTest)
 	adminhandler.MountStats(admin, deps.Stats)

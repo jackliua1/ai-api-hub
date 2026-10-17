@@ -13,6 +13,7 @@ import (
 
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/contract"
+	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/httpx"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/service/admin"
@@ -34,7 +35,7 @@ type UsersAdminService interface {
 
 // MountUsers attaches the user-management routes to the admin group. The
 // 代签 Key routes reuse the apikey service directly (target-user scoped).
-func MountUsers(g *gin.RouterGroup, svc UsersAdminService, keys *apikey.Service, audit Auditor) {
+func MountUsers(g *gin.RouterGroup, svc UsersAdminService, keys *apikey.Service, audit Auditor, ledger handleruser.PanelRepo) {
 	if svc == nil {
 		return
 	}
@@ -42,7 +43,7 @@ func MountUsers(g *gin.RouterGroup, svc UsersAdminService, keys *apikey.Service,
 	g.POST("/users", createUser(svc, audit))
 	g.GET("/users/:id", getUser(svc))
 	g.PUT("/users/:id", updateUser(svc, audit))
-	g.GET("/users/:id/transactions", getUserTransactions())
+	g.GET("/users/:id/transactions", getUserTransactions(ledger))
 	g.POST("/users/:id/kick", kickUser(svc, audit))
 	g.POST("/users/:id/reset-password", resetUserPassword(svc, audit))
 	if keys != nil {
@@ -267,18 +268,31 @@ func issuedKeyView(key apikey.APIKey, plaintext string) gin.H {
 	return body
 }
 
-// getUserTransactions is the per-user ledger page (5.3): routed here in M3's
-// panel task; the handler lives with the ledger query it will share.
-func getUserTransactions() gin.HandlerFunc {
+// getUserTransactions is the per-user ledger page (5.3): the same join
+// projection as the user side, scoped to the target user.
+func getUserTransactions(ledger handleruser.PanelRepo) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		id, ok := pathID(c)
 		if !ok {
 			return
 		}
-		// Filled by Task 10's ledger query; until then the route returns the
-		// standard empty envelope so the admin UI can build against it.
-		_ = id
-		httpx.OK(c, contract.Page[any]{Items: []any{}, Total: 0, Page: 1, PageSize: 20})
+		page, pageSize := adminPaging(c)
+		rows, total, err := ledger.UserTransactions(c.Request.Context(), id,
+			c.Query("type"), c.Query("range"), pageSize, (page-1)*pageSize)
+		if err != nil {
+			httpx.Error(c, internal(err))
+			return
+		}
+		items := make([]contract.Transaction, 0, len(rows))
+		for _, row := range rows {
+			items = append(items, contract.Transaction{
+				ID: row.ID, Type: row.Type, Amount: row.Amount,
+				BalanceAfter: row.BalanceAfter, Remark: row.Remark,
+				OrderID: row.OrderID, OrderNo: row.OrderNo,
+				UsageLogID: row.UsageLogID, RequestID: row.RequestID,
+			})
+		}
+		httpx.OK(c, contract.Page[contract.Transaction]{Items: items, Total: total, Page: page, PageSize: pageSize})
 	}
 }
 

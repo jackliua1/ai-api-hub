@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	handleruser "ai-api-hub/internal/handler/user"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/repo"
 	adminsvc "ai-api-hub/internal/service/admin"
@@ -37,6 +38,7 @@ type AdminDeps struct {
 	RequestSearch *repo.RequestSearchRepository
 	Stats         StatsReader
 	ChannelTest   *adminsvc.ChannelTester
+	Panel         handleruser.PanelRepo
 }
 
 // Auditor is the shared audit trail writer of the admin handlers: it

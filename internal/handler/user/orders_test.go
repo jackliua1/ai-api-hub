@@ -47,8 +47,10 @@ func (s *stubOrders) List(_ context.Context, userID int64, _, _ int) (contract.P
 	return contract.Page[contract.Order]{Items: []contract.Order{}, Total: 0, Page: 1, PageSize: 20}, nil
 }
 
-func ordersRouter(svc *stubOrders) *gin.Engine {
+func ordersRouter(t *testing.T, svc *stubOrders) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
+	handleruser.UploadRoot = t.TempDir() // never write test proofs into the repo
 	r := gin.New()
 	claims := func(c *gin.Context) {
 		c.Set(middleware.ClaimsContextKey, auth.Claims{UID: 7, JTI: "jti"})
@@ -62,7 +64,7 @@ func ordersRouter(svc *stubOrders) *gin.Engine {
 
 func TestCreateOrderMultipart(t *testing.T) {
 	svc := &stubOrders{}
-	r := ordersRouter(svc)
+	r := ordersRouter(t, svc)
 
 	body := &strings.Builder{}
 	writer := multipart.NewWriter(body)
@@ -93,7 +95,7 @@ func TestCreateOrderMultipart(t *testing.T) {
 
 func TestCreateOrderRejectsBadAmount(t *testing.T) {
 	svc := &stubOrders{}
-	r := ordersRouter(svc)
+	r := ordersRouter(t, svc)
 
 	body := &strings.Builder{}
 	writer := multipart.NewWriter(body)
@@ -111,7 +113,7 @@ func TestCreateOrderRejectsBadAmount(t *testing.T) {
 
 func TestCancelOrderDelegates(t *testing.T) {
 	svc := &stubOrders{}
-	r := ordersRouter(svc)
+	r := ordersRouter(t, svc)
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/user/orders/42/cancel", nil))
@@ -130,7 +132,7 @@ func TestCancelOrderDelegates(t *testing.T) {
 
 func TestListOrdersDefaultPaging(t *testing.T) {
 	svc := &stubOrders{}
-	r := ordersRouter(svc)
+	r := ordersRouter(t, svc)
 
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/user/orders", nil))

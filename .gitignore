@@ -22,6 +22,7 @@
 
 # runtime uploads & logs
 /uploads/
+**/uploads/
 *.log
 
 # superpowers brainstorm
