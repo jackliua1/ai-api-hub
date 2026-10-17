@@ -103,6 +103,7 @@ type Deps struct {
 	PublicAnnc    *adminhandler.AnnouncementsService
 	AuditQuery    *repo.AuditQueryRepository
 	RequestSearch *repo.RequestSearchRepository
+	Stats         adminhandler.StatsReader
 	Admin         adminhandler.Auditor
 }
 
@@ -144,7 +145,7 @@ func New(d Deps) *gin.Engine {
 		Users: d.Users, AdminKeys: d.AdminKeys,
 		Invites: d.Invites, Announce: d.Announce, Settings: d.Settings,
 		Auditor:    d.Admin,
-		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch,
+		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch, Stats: d.Stats,
 	})
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
@@ -206,6 +207,7 @@ func MountAdmin(admin *gin.RouterGroup, deps adminhandler.AdminDeps) {
 	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor)
 	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings)
 	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch)
+	adminhandler.MountStats(admin, deps.Stats)
 	if deps.Settlements != nil {
 		admin.GET("/settlements", adminhandler.ListSettlements(deps.Settlements))
 		admin.POST("/settlements/:id/collect", adminhandler.CollectSettlement(deps.Settlements, deps.Auditor))

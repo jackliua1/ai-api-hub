@@ -139,8 +139,8 @@ type UsageRow struct {
 	ProviderID   *int64  `json:"provider_id,omitempty"`
 	ProviderName *string `json:"provider_name,omitempty"`
 
-	Calls            int      `json:"calls"`
-	FailedCalls      int      `json:"failed_calls"`
+	Calls            int64    `json:"calls"`
+	FailedCalls      int64    `json:"failed_calls"`
 	PromptTokens     int64    `json:"prompt_tokens"`
 	CompletionTokens int64    `json:"completion_tokens"`
 	TotalTokens      int64    `json:"total_tokens"`
