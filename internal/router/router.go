@@ -90,18 +90,20 @@ type Deps struct {
 	Orders handleruser.OrderService
 
 	// Admin services; nil disables the admin panel (plain router tests).
-	Providers   adminhandler.ProviderRepo
-	Channels    adminhandler.ChannelService
-	Pricing     *adminhandler.Pricing
-	AdminOrders adminhandler.OrderAdminService
-	Settlements adminhandler.SettlementService
-	Users       adminhandler.UsersAdminService
-	AdminKeys   *apikey.Service
-	Invites     *adminhandler.InvitesService
-	Announce    *adminhandler.AnnouncementsService
-	Settings    *adminsvc.SettingsService
-	PublicAnnc  *adminhandler.AnnouncementsService
-	Admin       adminhandler.Auditor
+	Providers     adminhandler.ProviderRepo
+	Channels      adminhandler.ChannelService
+	Pricing       *adminhandler.Pricing
+	AdminOrders   adminhandler.OrderAdminService
+	Settlements   adminhandler.SettlementService
+	Users         adminhandler.UsersAdminService
+	AdminKeys     *apikey.Service
+	Invites       *adminhandler.InvitesService
+	Announce      *adminhandler.AnnouncementsService
+	Settings      *adminsvc.SettingsService
+	PublicAnnc    *adminhandler.AnnouncementsService
+	AuditQuery    *repo.AuditQueryRepository
+	RequestSearch *repo.RequestSearchRepository
+	Admin         adminhandler.Auditor
 }
 
 // New builds the engine. Middleware order matters: RequestID first so the
@@ -141,7 +143,8 @@ func New(d Deps) *gin.Engine {
 		AdminOrders: d.AdminOrders, Settlements: d.Settlements,
 		Users: d.Users, AdminKeys: d.AdminKeys,
 		Invites: d.Invites, Announce: d.Announce, Settings: d.Settings,
-		Auditor: d.Admin,
+		Auditor:    d.Admin,
+		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch,
 	})
 	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
@@ -202,6 +205,7 @@ func MountAdmin(admin *gin.RouterGroup, deps adminhandler.AdminDeps) {
 	}
 	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor)
 	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings)
+	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch)
 	if deps.Settlements != nil {
 		admin.GET("/settlements", adminhandler.ListSettlements(deps.Settlements))
 		admin.POST("/settlements/:id/collect", adminhandler.CollectSettlement(deps.Settlements, deps.Auditor))

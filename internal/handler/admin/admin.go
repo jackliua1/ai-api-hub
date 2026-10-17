@@ -31,6 +31,10 @@ type AdminDeps struct {
 	Announce    *AnnouncementsService
 	Settings    *adminsvc.SettingsService
 	Auditor     Auditor
+
+	// Read-only query repositories (audit/requests).
+	AuditQuery    *repo.AuditQueryRepository
+	RequestSearch *repo.RequestSearchRepository
 }
 
 // Auditor is the shared audit trail writer of the admin handlers: it
