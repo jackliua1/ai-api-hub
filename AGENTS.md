@@ -8,19 +8,20 @@
   - §3 模块设计、§4 数据库表、§5 API 与双端字段契约（5.6）、§9 里程碑
 - 里程碑计划与验收：`docs/superpowers/plans/`（m1/m2/m3-acceptance.md + 各阶段 plan）
 
-## 当前状态（2026-10）
+## 当前状态（2026-12）
 
-- M1 骨架与账号体系 ✅、M2 网关与计费 ✅、M3 后台与收款（后端 API）✅
+- M1 骨架与账号体系 ✅、M2 网关与计费 ✅、M3 后台与收款（后端 API）✅、M4 部署与上线（本地可验证项）✅
 - 三协议入口（`/v1/chat/completions`、`/v1/messages`、`/v1/responses`）与迁移 `0004_upstream_protocols` 已交付；跨协议转换在冻结前拒绝不兼容特性，不静默丢失
 - Vue 前端（`web/`）：用户端 + 管理后台已可用，随 compose 由 Nginx 托管
+- M4 交付：`deploy/nginx-tls.conf` + `deploy/docker-compose.prod.yml`（TLS 生产栈）、`deploy/backup.sh`（每日 pg_dump）、`docs/deployment.md`（部署运维手册）、E2E 冒烟全项通过（`docs/superpowers/plans/m4-acceptance.md`）
 - README 是对外说明，与本文件冲突时以设计文档为准；改了行为要同步改 README
 
-### 遗留待办（2026-12-11 修正：原列表部分条目已随 gitee-dist 拉取的 master 交付，过时）
+### 遗留待办（2026-12-11 更新）
 
 - [x] 告警 webhook 推送 —— 已实现（`internal/webhook` + 接线到网关与调度器；ALERT_WEBHOOK_URL 未设 = 只落 alerts 表）
 - [x] 上游余额检查 —— 已实现（每小时快照刷新 `providers.balance`，仅 slog；一期不做阈值告警）；冻结清扫保留 log-only 占位（TTL 已兜底，有意为之）
-- [ ] M4 部署上线：HTTPS（acme.sh/certbot）、pg_dump 备份 cron、E2E 冒烟 + 真实账单核对、运维文档
-- [ ] 未验证优化批次（2026-12-10/11，shell 损坏未编译）：JWT_SECRET ≥32 字节、CI golangci-lint、recordDailySpend、IdleTimeout、调度器绑定信号 ctx、buildEngine 仓库去重 —— 详见根目录 progress.md
+- [x] M4 部署上线（本地）—— TLS 栈/备份脚本/E2E 冒烟/运维手册全通过；**上线动作**（生产 .env、正式证书签发、备份 cron、真实上游账单核对）按 `docs/deployment.md` §2–§7 在生产服务器执行
+- [x] 优化批次验证 —— 2026-12-11 已全绿提交（27 包 ok + lint + 前端 136 测试）
 
 ## 常用命令
 

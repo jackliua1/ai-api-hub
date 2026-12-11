@@ -22,6 +22,8 @@
 .env
 .env.local
 /deploy/.env
+/deploy/backups/
+/deploy/certs/
 
 # ide / os
 .idea/

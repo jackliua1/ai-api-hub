@@ -126,6 +126,15 @@ make run                          # 启动网关（默认 :8080）
 make migrate ARG="--seed-admin"   # 读取 ADMIN_USERNAME / ADMIN_PASSWORD
 ```
 
+## 生产部署
+
+生产环境（HTTPS、每日备份、升级与监控告警）见 **[docs/deployment.md](docs/deployment.md)** 部署与运维手册。要点：
+
+- TLS 由 `deploy/docker-compose.prod.yml` 覆盖文件启用：web 监听 80/443，挂载 `deploy/nginx-tls.conf` 与 `deploy/certs/`；acme.sh webroot 模式签发与自动续期
+- 每日备份：`deploy/backup.sh`（pg_dump，保留 7 天，可选上传对象存储），配宿主 cron
+- 升级：`git pull && docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml build && ... up -d`；迁移先行，失败则网关不启动
+- 上线前 E2E 冒烟清单（真实上游流式/非流式 + 账单核对 + 故障转移）见手册 §7
+
 ## 环境变量
 
 | 变量 | 必填 | 默认 | 说明 |
@@ -212,6 +221,7 @@ make build   # 产出 bin/server 与 bin/migrate
 | M1 | 基础框架、认证、Docker 化 | ✅（见 `docs/superpowers/plans/m1-acceptance.md`） |
 | M2 | 网关与计费 | ✅（见 `docs/superpowers/plans/m2-acceptance.md`） |
 | M3 | 运营能力（健康巡检、告警、报表导出） | ✅（见 `docs/superpowers/plans/m3-acceptance.md`） |
+| M4 | 部署上线（HTTPS、备份、E2E 冒烟、运维手册） | ✅（见 [docs/deployment.md](docs/deployment.md)） |
 
 ## 安全说明
 

@@ -1,7 +1,9 @@
 GO ?= go
 COMPOSE := docker compose -f deploy/docker-compose.yml
+COMPOSE_PROD := docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.prod.yml
 
-.PHONY: run test lint build migrate compose-up compose-down compose-acceptance
+.PHONY: run test lint build migrate compose-up compose-down compose-acceptance \
+	compose-prod-up compose-prod-down backup
 
 # Start the gateway locally (requires DATABASE_URL/REDIS_ADDR/JWT_SECRET/ENCRYPT_KEY).
 run:
@@ -30,6 +32,20 @@ compose-up:
 
 compose-down:
 	$(COMPOSE) down
+
+# Production stack (TLS): web on 80/443 via deploy/docker-compose.prod.yml.
+# First-time setup (self-signed bootstrap cert, acme.sh issuance) and ops
+# procedures: docs/deployment.md sections 2-4.
+compose-prod-up:
+	$(COMPOSE_PROD) up -d --build
+
+compose-prod-down:
+	$(COMPOSE_PROD) down
+
+# One-shot pg_dump of the running stack (design section 7); daily retention
+# and optional off-host upload are configured in deploy/.env.
+backup:
+	./deploy/backup.sh
 
 # M1 Docker acceptance (plan Task 8): bring up the dependencies, migrate,
 # start the gateway and the web placeholder, then probe both infrastructure
