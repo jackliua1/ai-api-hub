@@ -7,24 +7,26 @@ package scheduler
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
 	"ai-api-hub/internal/repo"
+	"ai-api-hub/internal/webhook"
 )
 
 // HealthInspector is the production HealthProber: breaker-window statistics
 // from Redis + channel state in PostgreSQL.
 type HealthInspector struct {
-	rdb       *redis.Client
-	pool      *pgxpool.Pool
-	channels  *repo.ChannelRepository
-	alerts    *repo.AlertRepository
-	probe     ChannelProber
-	failPct   int
-	minSample int
+	rdb      *redis.Client
+	pool     *pgxpool.Pool
+	channels *repo.ChannelRepository
+	alerts   *repo.AlertRepository
+	push     *webhook.AlertPusher
+	probe    ChannelProber
+	settings HealthSettings
 }
 
 // ChannelProber sends one 1-token request through a channel; the admin
@@ -33,20 +35,54 @@ type ChannelProber interface {
 	Test(ctx context.Context, channelID int64) (ok bool, latencyMs int64, err error)
 }
 
-// NewHealthInspector wires the inspector. failPct/minSample come from the
-// settings table (defaults 50 / 10, design 3.8).
-func NewHealthInspector(rdb *redis.Client, pool *pgxpool.Pool, probe ChannelProber, failPct, minSample int) *HealthInspector {
+// HealthSettings reads the design-3.8 tunables per tick (channel_fail_rate_pct
+// / channel_probe_samples); *admin.Reader implements it at runtime. A narrow
+// interface keeps scheduler free of the admin service package, and a nil
+// value pins the defaults below (which mirror the reader's own fallbacks —
+// admin.DefaultChannelFailRatePct / DefaultChannelProbeSamples; the two
+// constant sets must stay in sync).
+type HealthSettings interface {
+	ChannelFailRatePct(ctx context.Context) int
+	ChannelProbeSamples(ctx context.Context) int
+}
+
+// Compile-time fallbacks used only when no settings reader is wired.
+const (
+	defaultFailPct   = 50
+	defaultMinSample = 10
+)
+
+// NewHealthInspector wires the inspector. settings is read at the start of
+// every Inspect tick — once per minute, so the (cached) settings read is
+// noise next to the channel sweep, and an administrator's threshold change
+// lands on the next tick without a restart; nil keeps the compile-time
+// defaults (50 / 10). push mirrors every raised alert to ALERT_WEBHOOK_URL
+// when configured (design 4.13, nil = off).
+func NewHealthInspector(rdb *redis.Client, pool *pgxpool.Pool, probe ChannelProber,
+	settings HealthSettings, push *webhook.AlertPusher) *HealthInspector {
 	return &HealthInspector{
 		rdb: rdb, pool: pool,
 		channels: repo.NewChannelRepository(pool),
 		alerts:   repo.NewAlertRepository(pool),
-		probe:    probe, failPct: failPct, minSample: minSample,
+		push:     push, probe: probe, settings: settings,
 	}
 }
 
 // Inspect runs one tick: count each channel's 5-minute failure rate from the
 // breaker minute buckets, auto_disable the bad ones, probe the sick ones.
 func (h *HealthInspector) Inspect(ctx context.Context) (int, int, error) {
+	// Tick-scoped tunables: one settings read up front (never per channel) so
+	// every channel in this sweep is judged by the same threshold.
+	failPct, minSample := defaultFailPct, defaultMinSample
+	if h.settings != nil {
+		if v := h.settings.ChannelFailRatePct(ctx); v > 0 {
+			failPct = v
+		}
+		if v := h.settings.ChannelProbeSamples(ctx); v > 0 {
+			minSample = v
+		}
+	}
+
 	channels, err := h.channels.List(ctx)
 	if err != nil {
 		return 0, 0, fmt.Errorf("scheduler: list channels: %w", err)
@@ -60,12 +96,20 @@ func (h *HealthInspector) Inspect(ctx context.Context) (int, int, error) {
 			if err != nil {
 				return tripped, recovered, err
 			}
-			if total >= int64(h.minSample) && fails*100 > total*int64(h.failPct) {
+			if total >= int64(minSample) && fails*100 > total*int64(failPct) {
 				if _, err := h.channels.UpdateStatus(ctx, ch.ID, repo.ChannelStatusAutoDisabled); err != nil {
 					return tripped, recovered, err
 				}
-				_ = h.alerts.UpsertOpen(ctx, "channel", ch.ID, "warning",
-					fmt.Sprintf("渠道 %s 近 5 分钟失败率 %d/%d，已自动停用", ch.Name, fails, total))
+				message := fmt.Sprintf("渠道 %s 近 5 分钟失败率 %d/%d，已自动停用", ch.Name, fails, total)
+				if err := h.alerts.UpsertOpen(ctx, "channel", ch.ID, "warning", message); err != nil {
+					// The alert row stays the source of truth; a failed write
+					// must not kill the tick — the next one retries the dedup
+					// upsert.
+					slog.Warn("scheduler: record alert", "channel", ch.Name, "error", err)
+				}
+				// Push after 落库 (design 4.13): the webhook mirrors the alert
+				// row; Push itself swallows every failure with a WARN.
+				h.push.Push(ctx, "warning", message)
 				tripped++
 			}
 		case repo.ChannelStatusAutoDisabled:

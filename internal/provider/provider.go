@@ -17,6 +17,7 @@ import (
 // per-request headers that must survive into the upstream call.
 type UpstreamRequest struct {
 	Model        string
+	Protocol     string // client's wire protocol; empty keeps Chat Completions compatibility
 	Body         []byte
 	Stream       bool
 	ExtraHeaders map[string]string
@@ -26,6 +27,7 @@ type UpstreamRequest struct {
 // decrypted API key, its timeout budget and static extra headers.
 type Channel struct {
 	BaseURL      string
+	Protocol     string // resolved upstream protocol; empty means Chat Completions
 	APIKey       string // plaintext, decrypted in memory only (design section 6)
 	TimeoutMs    int
 	ExtraHeaders map[string]string
@@ -45,6 +47,18 @@ type Adapter interface {
 	Name() string
 	BuildRequest(ctx context.Context, in *UpstreamRequest, ch *Channel) (*http.Request, error)
 	ParseUsage(resp *http.Response) (Usage, error)
+}
+
+// BalanceQuerier is the optional balance-query capability of design 3.8: an
+// adapter whose vendor exposes an account-balance API implements it beside
+// Adapter. The scheduler's balance tick type-asserts for it — vendors without
+// such an API simply never implement it and get skipped with a debug line, so
+// adding this capability stays opt-in per vendor and breaks no adapter.
+type BalanceQuerier interface {
+	// QueryBalance returns the account's remaining balance in the vendor's
+	// billing currency. (0, err) means the upstream does not expose a
+	// balance API (or it answered nonsense) — not "the balance is zero".
+	QueryBalance(ctx context.Context, base, key string) (float64, error)
 }
 
 // registry is the adapter table; providers.adapter column values key into it.

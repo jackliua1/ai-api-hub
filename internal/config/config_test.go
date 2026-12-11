@@ -14,7 +14,7 @@ func setValidEnv(t *testing.T) {
 	t.Helper()
 	t.Setenv("DATABASE_URL", "postgres://app:secret@postgres:5432/ai_api_hub?sslmode=disable")
 	t.Setenv("REDIS_ADDR", "redis:6379")
-	t.Setenv("JWT_SECRET", "test-jwt-secret")
+	t.Setenv("JWT_SECRET", "0123456789abcdef0123456789abcdef0123456789abcdef")
 	t.Setenv("ENCRYPT_KEY", "test-encrypt-key")
 	t.Setenv("PORT", "")
 	t.Setenv("ADMIN_USERNAME", "")
@@ -48,6 +48,15 @@ func TestLoadFailsWhenRequiredVarMissing(t *testing.T) {
 	}
 }
 
+func TestLoadFailsWhenJWTSecretTooShort(t *testing.T) {
+	setValidEnv(t)
+	t.Setenv("JWT_SECRET", "short-secret")
+
+	if _, err := config.Load(); err == nil {
+		t.Fatal("Load() with a 12-byte JWT_SECRET = nil error; want error")
+	}
+}
+
 func TestLoadValidEnvironmentUsesDefaultPort(t *testing.T) {
 	setValidEnv(t)
 
@@ -65,8 +74,8 @@ func TestLoadValidEnvironmentUsesDefaultPort(t *testing.T) {
 	if cfg.RedisAddr != "redis:6379" {
 		t.Errorf("RedisAddr = %q, want %q", cfg.RedisAddr, "redis:6379")
 	}
-	if cfg.JWTSecret != "test-jwt-secret" {
-		t.Errorf("JWTSecret = %q, want %q", cfg.JWTSecret, "test-jwt-secret")
+	if want := "0123456789abcdef0123456789abcdef0123456789abcdef"; cfg.JWTSecret != want {
+		t.Errorf("JWTSecret = %q, want %q", cfg.JWTSecret, want)
 	}
 	if cfg.EncryptKey != "test-encrypt-key" {
 		t.Errorf("EncryptKey = %q, want %q", cfg.EncryptKey, "test-encrypt-key")

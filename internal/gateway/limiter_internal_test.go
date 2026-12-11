@@ -196,4 +196,85 @@ func TestChannelThrottleSkipsWithoutFailing(t *testing.T) {
 	// (writes error out), so assert the unlimited path covers it by design.
 }
 
+// fakeKeyDefaults is the settings reader stand-in for WithKeyDefaults; it
+// counts reads so tests can pin that the resolution happens per request, not
+// per construction.
+type fakeKeyDefaults struct {
+	rpm, conc int
+	rpmReads  int
+	concReads int
+}
+
+func (f *fakeKeyDefaults) KeyRPM(context.Context) int {
+	f.rpmReads++
+	return f.rpm
+}
+
+func (f *fakeKeyDefaults) KeyConcurrency(context.Context) int {
+	f.concReads++
+	return f.conc
+}
+
+// TestLimiterSettingsFallbacks covers the M3 precedence chain: an unset key
+// column falls to the injected settings reader, the key's own column still
+// wins, and the resolution is per request (an administrator's change lands on
+// the next request, not after a restart).
+func TestLimiterSettingsFallbacks(t *testing.T) {
+	base, _, _, _ := newTestLimiter(t, time.Unix(1_000_000, 0))
+	defaults := &fakeKeyDefaults{rpm: 2, conc: 1}
+	limiter := base.WithKeyDefaults(defaults)
+	ctx := context.Background()
+
+	// RPM: key column nil → settings value 2.
+	key := AuthedKey{KeyID: 21}
+	if ok, _, _ := limiter.AllowKey(ctx, key); !ok {
+		t.Fatal("settings-limited key rejected on request 1")
+	}
+	if ok, _, _ := limiter.AllowKey(ctx, key); !ok {
+		t.Fatal("settings-limited key rejected on request 2")
+	}
+	if ok, _, _ := limiter.AllowKey(ctx, key); ok {
+		t.Fatal("settings-limited key allowed on request 3, want rejected (rpm 2)")
+	}
+	if defaults.rpmReads != 3 {
+		t.Errorf("KeyRPM reads = %d, want one per request (3)", defaults.rpmReads)
+	}
+
+	// The key's own column overrides the settings value.
+	overridden := AuthedKey{KeyID: 22, RateLimitRPM: intPtr(1)}
+	if ok, _, _ := limiter.AllowKey(ctx, overridden); !ok {
+		t.Fatal("key override rejected on request 1")
+	}
+	if ok, _, _ := limiter.AllowKey(ctx, overridden); ok {
+		t.Fatal("key override allowed on request 2, want rejected (own rpm 1)")
+	}
+	if defaults.rpmReads != 3 {
+		t.Errorf("KeyRPM reads after override = %d, want unchanged (own column wins)", defaults.rpmReads)
+	}
+
+	// Concurrency: settings value 1, second concurrent acquire rejected.
+	r1, ok, err := limiter.AcquireConcurrency(ctx, AuthedKey{KeyID: 23})
+	if err != nil || !ok {
+		t.Fatalf("acquire 1: ok=%v err=%v", ok, err)
+	}
+	if _, ok, _ := limiter.AcquireConcurrency(ctx, AuthedKey{KeyID: 23}); ok {
+		t.Fatal("acquire 2 allowed, want rejected (settings conc 1)")
+	}
+	if defaults.concReads == 0 {
+		t.Error("KeyConcurrency never read, want the settings fallback consulted")
+	}
+	r1()
+
+	// Readerless construction keeps the compile-time constants (60/5): the
+	// pre-M3 behaviour other tests already pin.
+	plain, _, _, _ := newTestLimiter(t, time.Unix(1_000_000, 0))
+	for i := 0; i < 5; i++ {
+		r, ok, _ := plain.AcquireConcurrency(ctx, AuthedKey{KeyID: 24})
+		if !ok {
+			t.Fatalf("plain limiter acquire %d rejected, want default 5", i+1)
+		}
+		r()
+	}
+}
+
 func intPtr(i int) *int { return &i }

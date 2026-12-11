@@ -15,8 +15,13 @@ import (
 	adminsvc "ai-api-hub/internal/service/admin"
 )
 
-// MountOperations attaches the invite/announcement/settings routes.
-func MountOperations(g *gin.RouterGroup, invites *InvitesService, announcements *AnnouncementsService, settings *adminsvc.SettingsService) {
+// MountOperations attaches the invite/announcement/settings routes plus the
+// alert resolve write (the alerts list read lives in queries.go's
+// MountQueries — the repo-direct read routes have no service layer, and the
+// resolve write needs the shared Auditor, which is why it mounts here with
+// the other mutations).
+func MountOperations(g *gin.RouterGroup, invites *InvitesService, announcements *AnnouncementsService,
+	settings *adminsvc.SettingsService, alerts *repo.AlertRepository, auditor Auditor) {
 	if invites != nil {
 		g.POST("/invites", createInvites(invites))
 		g.GET("/invites", listInvites(invites))
@@ -32,6 +37,9 @@ func MountOperations(g *gin.RouterGroup, invites *InvitesService, announcements 
 	if settings != nil {
 		g.GET("/settings", getSettings(settings))
 		g.PUT("/settings", putSettings(settings))
+	}
+	if alerts != nil {
+		g.POST("/alerts/:id/resolve", resolveAlert(alerts, auditor))
 	}
 }
 
@@ -58,10 +66,23 @@ func createInvites(svc *InvitesService) gin.HandlerFunc {
 	}
 }
 
+// inviteSortKeys is the /invites sort whitelist: front-end field name → SQL
+// expression over the invites alias.
+var inviteSortKeys = map[string]string{
+	"created_at": "i.created_at",
+	"used_count": "i.used_count",
+	"max_uses":   "i.max_uses",
+}
+
 func listInvites(svc *InvitesService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		page, pageSize := adminPaging(c)
-		result, err := svc.List(c.Request.Context(), page, pageSize)
+		orderBy, err := sortClause(c, inviteSortKeys, "")
+		if err != nil {
+			httpx.Error(c, err)
+			return
+		}
+		result, err := svc.List(c.Request.Context(), orderBy, page, pageSize)
 		if err != nil {
 			httpx.Error(c, err)
 			return
@@ -244,6 +265,43 @@ func deleteAnnouncement(svc *AnnouncementsService) gin.HandlerFunc {
 		if err := svc.Delete(c.Request.Context(), id); err != nil {
 			httpx.Error(c, err)
 			return
+		}
+		httpx.OK(c, nil)
+	}
+}
+
+// --- alerts resolve ---------------------------------------------------------
+
+// resolveAlert handles POST /api/admin/alerts/:id/resolve (design 4.13
+// 告警手动 resolve). Semantics, matching repo.AlertRepository.Resolve:
+//
+//   - open row flipped        → 200, one audit row (alert.resolve)
+//   - already resolved        → 200, no second audit row (idempotent repeat —
+//     double clicks and network retries are normal for this endpoint, and
+//     resolve has no side effect beyond the state flip, so a success answer
+//     beats a 409 the front-end would have to special-case)
+//   - unknown id              → 404
+//
+// The audit detail records only the state change; the alert row itself is the
+// operational record.
+func resolveAlert(alerts *repo.AlertRepository, auditor Auditor) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		id, ok := pathID(c)
+		if !ok {
+			return
+		}
+		resolved, err := alerts.Resolve(c.Request.Context(), id)
+		if errors.Is(err, repo.ErrNotFound) {
+			httpx.Error(c, apperr.New(apperr.CodeNotFound).WithCause(err))
+			return
+		}
+		if err != nil {
+			httpx.Error(c, apperr.New(apperr.CodeInternal).WithCause(err))
+			return
+		}
+		if resolved {
+			auditor.Write(c.Request.Context(), c, "alert.resolve", "alert", id,
+				map[string]any{"status": "resolved"})
 		}
 		httpx.OK(c, nil)
 	}

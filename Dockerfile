@@ -30,6 +30,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=builder /out/server /app/server
 COPY --from=builder /out/migrate /app/migrate
+RUN mkdir -p /app/uploads && chown app:app /app/uploads
 
 USER app
 

@@ -1,66 +1,45 @@
-// proxy.go: upstream forwarding of design section 3.1 — buffered (non-stream)
-// and streaming (SSE) paths with per-channel failover. The switching table:
-//
-//	连接失败 / DNS / TLS / 429 / 5xx / 超时 → 立即切下一渠道（最多 3 个）
-//	流式已开始透传 → 绝不切换，终止并按实际用量结算
-//
-// The buffered path holds the upstream body back so the handler can settle
-// BEFORE delivering (design 3.4 非流式先结算后交付).
+// proxy.go forwards buffered and SSE calls with per-channel failover. A stream
+// may switch channels only before response bytes have reached the client.
+// Buffered responses are held back until the service has settled the call.
 package gateway
 
 import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/provider"
 	"ai-api-hub/internal/repo"
 )
 
-// Failover budget and timeouts of design section 3.1 point 5.
 const (
-	// maxNonStreamRetries is the design's 最多试 3 个渠道 (可配 via settings
-	// in M3; M2 pins the constant).
-	maxNonStreamRetries = 3
-
-	// streamOverallTimeout is the default streaming ceiling (流式整体超时可配).
+	maxNonStreamRetries  = 3
 	streamOverallTimeout = 300 * time.Second
-
-	// upstreamBodyCap bounds how much of an upstream response is read.
-	upstreamBodyCap = 10 << 20
+	upstreamBodyCap      = 10 << 20
 )
 
-// ErrNoChannel reports that every candidate failed (or none existed). The
-// handler maps it onto 502 upstream_error / 503 no_available_channel.
 var ErrNoChannel = errors.New("gateway: no upstream channel could serve the request")
-
-// ErrClientDisconnected reports that the caller's client went away mid-stream;
-// the capture still carries what arrived, which is what gets settled.
 var ErrClientDisconnected = errors.New("gateway: client disconnected mid-stream")
 
-// Decrypt turns a channel's stored ciphertext into the request-time key;
-// crypto.Open bound to ENCRYPT_KEY in production.
 type Decrypt func(sealed string) (string, error)
-
-// AttemptReporter receives one attempt record per try, successful or not —
-// the usage_logs.attempts trail of design section 3.2.
 type AttemptReporter func(attempt repo.Attempt)
 
-// Proxy owns the shared connection pool (design 3.1 point 3: 复用
-// http.Transport). One instance serves the whole process.
+// Proxy owns the shared connection pool. Redirects are not followed: channel
+// credentials must never be forwarded to an endpoint chosen by an upstream.
 type Proxy struct {
 	client *http.Client
 }
 
-// NewProxy builds the forwarder with the pooled transport: dial/TLS capped
-// at 10s, generous idle pool for vendor keep-alives, no global response
-// timeout (streams govern themselves via contexts).
 func NewProxy() *Proxy {
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -75,239 +54,320 @@ func NewProxy() *Proxy {
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	}
-	return &Proxy{client: &http.Client{Transport: transport}}
+	return &Proxy{client: &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
 }
 
-// Client exposes the pooled HTTP client for the one-off probes (channel
-// connectivity test) that bypass the failover loop.
 func (p *Proxy) Client() *http.Client { return p.client }
 
-// Forwarder runs the failover loop on top of a Proxy.
-type Forwarder struct {
-	proxy   *Proxy
-	decrypt Decrypt
-
-	// maxRetries is injectable for tests; 0 selects maxNonStreamRetries.
-	maxRetries int
+// RetryLimit reads the non-stream retry budget per call (settings row
+// nonstream_max_retries, design 3.2/4.10); *admin.Reader implements it. A
+// narrow interface for the same reason as KeyDefaults: gateway must not
+// import the admin service package.
+type RetryLimit interface {
+	NonstreamRetries(ctx context.Context) int
 }
 
-// NewForwarder wires the failover loop.
+type Forwarder struct {
+	proxy      *Proxy
+	decrypt    Decrypt
+	maxRetries int        // static override; zero selects maxNonStreamRetries
+	retries    RetryLimit // per-call dynamic budget; nil selects maxRetries/static
+}
+
 func NewForwarder(proxy *Proxy, decrypt Decrypt) *Forwarder {
 	return &Forwarder{proxy: proxy, decrypt: decrypt}
 }
 
-// BufferedResult is one successful non-stream upstream response, held back
-// from the client until the handler settles.
+// WithRetryLimit attaches the settings-driven budget (chainable). Read once
+// per Buffered/Stream invocation — not per attempt — so one request keeps a
+// single, consistent idea of how many channels it may try.
+func (f *Forwarder) WithRetryLimit(r RetryLimit) *Forwarder {
+	f.retries = r
+	return f
+}
+
+// retryBudget resolves the effective non-stream retry budget: settings first,
+// then the constructor override, then the design constant. A reader answering
+// <=0 (unreadable setting) falls through the same way — a broken setting must
+// not collapse the budget to zero and fail every request on the first channel.
+func (f *Forwarder) retryBudget(ctx context.Context) int {
+	if f.retries != nil {
+		if n := f.retries.NonstreamRetries(ctx); n > 0 {
+			return n
+		}
+	}
+	if f.maxRetries > 0 {
+		return f.maxRetries
+	}
+	return maxNonStreamRetries
+}
+
 type BufferedResult struct {
 	StatusCode   int
 	Body         []byte
 	Usage        provider.Usage
-	Precise      bool // usage parsed from the upstream body
+	Precise      bool
+	Content      string // upstream output, independent of client representation
 	FinishReason string
 }
 
-// Buffered forwards a non-streaming chat completion, trying candidates until
-// one succeeds or the budget is spent. Every try — including failures — is
-// reported through onAttempt (design 3.2: 每次上游调用（含失败的尝试）都写入
-// attempts).
+// Buffered retains the original Chat Completions forwarding API.
 func (f *Forwarder) Buffered(ctx context.Context, iter func() (repo.ChannelCandidate, bool),
 	body []byte, onAttempt AttemptReporter) (BufferedResult, error) {
+	return f.BufferedProtocol(ctx, iter, body, protocol.ChatCompletions, onAttempt)
+}
 
-	budget := f.maxRetries
-	if budget <= 0 {
-		budget = maxNonStreamRetries
-	}
-
+func (f *Forwarder) BufferedProtocol(ctx context.Context, iter func() (repo.ChannelCandidate, bool),
+	body []byte, clientProtocol string, onAttempt AttemptReporter) (BufferedResult, error) {
+	budget := f.retryBudget(ctx)
 	var lastErr error
-	for i := 0; i < budget; i++ {
+	for i := 0; i < budget && ctx.Err() == nil; i++ {
 		candidate, ok := iter()
 		if !ok {
 			break
 		}
-		result, err := f.tryBuffered(ctx, candidate, body, i+1, onAttempt)
+		result, err := f.tryBuffered(ctx, candidate, body, clientProtocol, i+1, onAttempt)
 		if err == nil {
 			return result, nil
 		}
 		lastErr = err
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("no candidate available")
+	if ctx.Err() != nil {
+		lastErr = ctx.Err()
 	}
-	return BufferedResult{}, fmt.Errorf("%w: %v", ErrNoChannel, lastErr)
+	if lastErr == nil {
+		lastErr = errors.New("no candidate available")
+	}
+	return BufferedResult{}, fmt.Errorf("%w: %w", ErrNoChannel, lastErr)
 }
 
-// tryBuffered runs one attempt: build → send (channel timeout) → read →
-// parse usage. Any failure is an attempt record, never a client error yet.
 func (f *Forwarder) tryBuffered(ctx context.Context, candidate repo.ChannelCandidate,
-	body []byte, no int, onAttempt AttemptReporter) (BufferedResult, error) {
-
-	attempt := repo.Attempt{No: no, ChannelID: candidate.ChannelID, Provider: candidate.ProviderCode, UpstreamModel: candidate.UpstreamModel}
-	report := func(status string, errMsg string, latency int) {
-		attempt.Status = status
-		attempt.Error = strPtr(errMsg)
-		attempt.LatencyMs = latency
-		if onAttempt != nil {
-			onAttempt(attempt)
-		}
-	}
-
+	body []byte, clientProtocol string, no int, onAttempt AttemptReporter) (BufferedResult, error) {
 	start := time.Now()
-	resp, cancel, err := f.send(ctx, candidate, body, false)
+	report := attemptReporter(candidate, no, start, onAttempt)
+	resp, cancel, err := f.send(ctx, candidate, body, clientProtocol, false)
 	defer cancel()
 	if err != nil {
-		report(repo.UsageStatusError, err.Error(), 0)
+		report(err)
 		return BufferedResult{}, err
 	}
-	latencyMs := int(time.Since(start) / time.Millisecond)
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, upstreamBodyCap))
-	resp.Body.Close()
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, upstreamBodyCap+1))
+	if err == nil && len(raw) > upstreamBodyCap {
+		err = errors.New("upstream response exceeds 10 MiB")
+	}
 	if err != nil {
-		report(repo.UsageStatusError, "read upstream body: "+err.Error(), latencyMs)
+		report(err)
 		return BufferedResult{}, err
 	}
-	if resp.StatusCode >= 400 {
-		msg := fmt.Sprintf("upstream status %d: %.256s", resp.StatusCode, raw)
-		report(repo.UsageStatusError, msg, latencyMs)
-		return BufferedResult{}, errors.New(msg)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		// Upstream bodies may contain credentials or echoed prompt content.
+		err = fmt.Errorf("upstream status %d", resp.StatusCode)
+		report(err)
+		return BufferedResult{}, err
 	}
 
-	// Hand the body back to the adapter for usage parsing without losing
-	// the bytes the handler still has to deliver.
+	upstream := protocol.Normalize(candidate.Protocol)
+	if upstream == protocol.Responses {
+		var state struct {
+			Status string `json:"status"`
+		}
+		if json.Unmarshal(raw, &state) == nil && (state.Status == "queued" || state.Status == "in_progress") {
+			err = errors.New("upstream returned an unfinished asynchronous response")
+			report(err)
+			return BufferedResult{}, err
+		}
+	}
+	converted, err := protocol.ConvertResponse(raw, upstream, clientProtocol, requestModel(body))
+	if err != nil {
+		err = fmt.Errorf("convert upstream response: %w", err)
+		report(err)
+		return BufferedResult{}, err
+	}
+	// Accounting reads the original protocol directly; a native advanced block
+	// need not be representable in Chat Completions just to extract its usage.
+	content, finish := responseAccounting(raw, upstream)
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	usage, usageErr := f.adapterOf(candidate).ParseUsage(resp)
-
 	result := BufferedResult{
-		StatusCode:   resp.StatusCode,
-		Body:         raw,
-		Usage:        usage,
-		Precise:      usageErr == nil,
-		FinishReason: extractFinishReason(raw),
+		StatusCode: resp.StatusCode, Body: converted, Usage: usage,
+		Precise: usageErr == nil, Content: content, FinishReason: finish,
 	}
-	report(repo.UsageStatusOK, "", latencyMs)
+	report(nil)
 	return result, nil
 }
 
-// StreamResult is what a streamed call captured, on top of what already went
-// to the client: the accounting and the text needed for estimation.
 type StreamResult struct {
 	Usage        provider.Usage
 	Precise      bool
-	Content      string // received delta.content, for estimation fallback
+	Content      string
 	FinishReason string
 }
 
-// Stream forwards an SSE response chunk by chunk (design 3.1 point 3):
-// every upstream chunk is written through and flushed immediately; the
-// capture records usage chunks and delta content for estimation. Once the
-// first byte has been forwarded there is no failover — the returned error
-// then is ErrClientDisconnected, not ErrNoChannel.
 func (f *Forwarder) Stream(ctx context.Context, w http.ResponseWriter,
 	iter func() (repo.ChannelCandidate, bool), body []byte, onAttempt AttemptReporter) (StreamResult, error) {
+	return f.StreamProtocol(ctx, w, iter, body, protocol.ChatCompletions, onAttempt)
+}
 
+func (f *Forwarder) StreamProtocol(ctx context.Context, w http.ResponseWriter,
+	iter func() (repo.ChannelCandidate, bool), body []byte, clientProtocol string, onAttempt AttemptReporter) (StreamResult, error) {
+	budget := f.retryBudget(ctx)
 	var lastErr error
-	for i := 0; i < maxNonStreamRetries; i++ {
+	for i := 0; i < budget && ctx.Err() == nil; i++ {
 		candidate, ok := iter()
 		if !ok {
 			break
 		}
-		// Try to connect: only a response with a 2xx status may start
-		// streaming; anything else is still switchable.
-		delivered, result, err := f.tryStream(ctx, w, candidate, body, i+1, onAttempt)
+		delivered, result, err := f.tryStream(ctx, w, candidate, body, clientProtocol, i+1, onAttempt)
 		if err == nil {
 			return result, nil
 		}
 		if delivered {
-			// The client already saw bytes. No retry — settle what arrived.
-			if ctx.Err() != nil {
+			if ctx.Err() != nil || errors.Is(err, ErrClientDisconnected) {
 				return result, ErrClientDisconnected
 			}
 			return result, err
 		}
 		lastErr = err
 	}
-	if lastErr == nil {
-		lastErr = fmt.Errorf("no candidate available")
+	if ctx.Err() != nil {
+		lastErr = ctx.Err()
 	}
-	return StreamResult{}, fmt.Errorf("%w: %v", ErrNoChannel, lastErr)
+	if lastErr == nil {
+		lastErr = errors.New("no candidate available")
+	}
+	return StreamResult{}, fmt.Errorf("%w: %w", ErrNoChannel, lastErr)
 }
 
-// tryStream runs one streaming attempt. delivered reports whether response
-// bytes already went to the client (which forbids switching).
 func (f *Forwarder) tryStream(ctx context.Context, w http.ResponseWriter, candidate repo.ChannelCandidate,
-	body []byte, no int, onAttempt AttemptReporter) (delivered bool, result StreamResult, err error) {
-
-	attempt := repo.Attempt{No: no, ChannelID: candidate.ChannelID, Provider: candidate.ProviderCode, UpstreamModel: candidate.UpstreamModel}
-	report := func(status string, errMsg string, latency int) {
-		attempt.Status = status
-		attempt.Error = strPtr(errMsg)
-		attempt.LatencyMs = latency
-		if onAttempt != nil {
-			onAttempt(attempt)
-		}
-	}
-
+	body []byte, clientProtocol string, no int, onAttempt AttemptReporter) (delivered bool, result StreamResult, err error) {
 	start := time.Now()
-	resp, cancel, err := f.send(ctx, candidate, body, true)
+	report := attemptReporter(candidate, no, start, onAttempt)
+	resp, cancel, err := f.send(ctx, candidate, body, clientProtocol, true)
 	defer cancel()
 	if err != nil {
-		report(repo.UsageStatusError, err.Error(), 0)
+		report(err)
 		return false, result, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		msg := fmt.Sprintf("upstream status %d: %.256s", resp.StatusCode, raw)
-		report(repo.UsageStatusError, msg, int(time.Since(start)/time.Millisecond))
-		return false, result, errors.New(msg)
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		err = fmt.Errorf("upstream status %d", resp.StatusCode)
+		report(err)
+		return false, result, err
+	}
+	mediaType, _, typeErr := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if typeErr != nil || mediaType != "text/event-stream" {
+		err = errors.New("upstream did not return an SSE response")
+		report(err)
+		return false, result, err
 	}
 
-	// Commit to this channel: hand the SSE stream to the client.
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	flusher, canFlush := w.(http.Flusher)
-	if canFlush {
-		flusher.Flush()
-	}
-
+	translator := protocol.NewStream(protocol.Normalize(candidate.Protocol), clientProtocol, requestModel(body))
 	capture := streamCapture{}
-	scanner := bufio.NewScanner(resp.Body)
-	scanner.Buffer(make([]byte, 0, 64*1024), upstreamBodyCap)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if _, werr := w.Write(append(line, '\n')); werr != nil {
-			// The client is gone; stop reading upstream immediately (止损).
-			result.Usage, result.Precise, result.Content, result.FinishReason = capture.export()
-			result.FinishReason = orDefault(result.FinishReason, "client_disconnected")
-			report(repo.UsageStatusError, "client write failed: "+werr.Error(), int(time.Since(start)/time.Millisecond))
-			return true, result, werr
+	writeFrames := func(frames []byte) error {
+		if len(frames) == 0 {
+			return nil
 		}
-		if canFlush {
+		if !delivered {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("X-Accel-Buffering", "no")
+			w.WriteHeader(http.StatusOK)
+			delivered = true
+		}
+		if _, err := w.Write(frames); err != nil {
+			return fmt.Errorf("%w: %w", ErrClientDisconnected, err)
+		}
+		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
-		capture.observe(line)
+		return nil
 	}
-	scanErr := scanner.Err()
-	latency := int(time.Since(start) / time.Millisecond)
 
-	result.Usage, result.Precise, result.Content, result.FinishReason = capture.export()
-	if scanErr != nil {
-		report(repo.UsageStatusError, "upstream stream broken: "+scanErr.Error(), latency)
-		return true, result, scanErr
+	// SSE events may span data lines and arbitrary network reads. Bound the
+	// entire stream, not just each line, because translation retains output.
+	reader := io.LimitReader(resp.Body, upstreamBodyCap+1)
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(make([]byte, 0, 64*1024), upstreamBodyCap+1)
+	var event string
+	var data bytes.Buffer
+	hasData := false
+	total := 0
+	dispatch := func() error {
+		if !hasData {
+			event = ""
+			return nil
+		}
+		payload := data.Bytes()
+		if len(payload) > 0 {
+			payload = payload[:len(payload)-1] // last data-line newline
+		}
+		frames, canonical, err := translator.Translate(event, payload)
+		data.Reset()
+		hasData, event = false, ""
+		if err != nil {
+			return err
+		}
+		if len(canonical) != 0 {
+			capture.observePayload(canonical)
+		}
+		return writeFrames(frames)
 	}
-	report(repo.UsageStatusOK, "", latency)
-	return true, result, nil
+	for scanner.Scan() {
+		line := scanner.Bytes()
+		total += len(line) + 1
+		if total > upstreamBodyCap {
+			err = errors.New("upstream stream exceeds 10 MiB")
+			break
+		}
+		if len(line) == 0 {
+			err = dispatch()
+			if err != nil || translator.Done() {
+				break
+			}
+			continue
+		}
+		field, value, _ := bytes.Cut(line, []byte(":"))
+		value = bytes.TrimPrefix(value, []byte(" "))
+		switch string(field) {
+		case "event":
+			event = string(value)
+		case "data":
+			hasData = true
+			data.Write(value)
+			data.WriteByte('\n')
+		}
+	}
+	if err == nil {
+		err = scanner.Err()
+	}
+	// An unterminated event or plain EOF is not a successful completion.
+	if err == nil && !translator.Done() {
+		err = errors.New("upstream stream ended without a terminal event")
+	}
+	result.Usage, result.Precise, result.Content, result.FinishReason = capture.export()
+	if err != nil {
+		result.Precise = false
+		result.FinishReason = "upstream_error"
+		if ctx.Err() != nil || errors.Is(err, ErrClientDisconnected) {
+			result.FinishReason = "client_disconnected"
+		} else if delivered {
+			_ = writeFrames(streamErrorFrame(clientProtocol))
+		}
+		report(err)
+		return delivered, result, err
+	}
+	report(nil)
+	return delivered, result, nil
 }
 
-// send builds and executes one upstream request with the channel's timeout
-// budget: non-stream calls get the channel timeout_ms; streams get the
-// overall ceiling (the dial/TLS 10s caps come from the shared transport).
 func (f *Forwarder) send(ctx context.Context, candidate repo.ChannelCandidate,
-	body []byte, stream bool) (*http.Response, context.CancelFunc, error) {
-
+	body []byte, clientProtocol string, stream bool) (*http.Response, context.CancelFunc, error) {
 	key, err := f.decrypt(candidate.APIKeyEncrypted)
 	if err != nil {
 		return nil, func() {}, fmt.Errorf("decrypt channel %d key: %w", candidate.ChannelID, err)
@@ -316,49 +376,32 @@ func (f *Forwarder) send(ctx context.Context, candidate repo.ChannelCandidate,
 	if err != nil {
 		return nil, func() {}, err
 	}
-
 	timeout := time.Duration(candidate.TimeoutMs) * time.Millisecond
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
 	if stream {
-		body, err = instrumentStreamBody(body)
-		if err != nil {
-			return nil, func() {}, err
-		}
 		timeout = streamOverallTimeout
 	}
-
-	// The attempt's whole lifetime is bounded: non-stream by the channel's
-	// timeout_ms, stream by the overall ceiling.
 	attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 	req, err := adapter.BuildRequest(attemptCtx, &provider.UpstreamRequest{
-		Model:  candidate.UpstreamModel,
-		Body:   body,
-		Stream: stream,
+		Model: candidate.UpstreamModel, Protocol: clientProtocol, Body: body, Stream: stream,
 	}, &provider.Channel{
-		BaseURL:      candidate.BaseURL,
-		APIKey:       key,
-		TimeoutMs:    candidate.TimeoutMs,
-		ExtraHeaders: candidate.ExtraHeaders,
+		BaseURL: candidate.BaseURL, Protocol: candidate.Protocol, APIKey: key,
+		TimeoutMs: candidate.TimeoutMs, ExtraHeaders: candidate.ExtraHeaders,
 	})
 	if err != nil {
 		cancel()
 		return nil, func() {}, err
 	}
-
 	resp, err := f.proxy.client.Do(req)
 	if err != nil {
 		cancel()
 		return nil, func() {}, fmt.Errorf("upstream call: %w", err)
 	}
-	// The caller owns the body; the cancel func releases the context when
-	// the body has been consumed.
 	return resp, cancel, nil
 }
 
-// adapterOf resolves the candidate's adapter (already validated by send for
-// successful attempts; a lookup failure here yields a nil-safe error path).
 func (f *Forwarder) adapterOf(candidate repo.ChannelCandidate) provider.Adapter {
 	a, err := provider.Get(candidate.Adapter)
 	if err != nil {
@@ -367,21 +410,52 @@ func (f *Forwarder) adapterOf(candidate repo.ChannelCandidate) provider.Adapter 
 	return a
 }
 
-// nilAdapter never matches: it exists so adapterOf can return a non-nil
-// Adapter whose ParseUsage reports the configuration problem.
 type nilAdapter struct{}
 
 func (nilAdapter) Name() string { return "nil" }
-
 func (nilAdapter) BuildRequest(context.Context, *provider.UpstreamRequest, *provider.Channel) (*http.Request, error) {
 	return nil, errors.New("provider: unknown adapter")
 }
-
 func (nilAdapter) ParseUsage(*http.Response) (provider.Usage, error) {
 	return provider.Usage{}, errors.New("provider: unknown adapter")
 }
 
-// --- helpers ---------------------------------------------------------------
+func attemptReporter(candidate repo.ChannelCandidate, no int, start time.Time, onAttempt AttemptReporter) func(error) {
+	return func(err error) {
+		if onAttempt == nil {
+			return
+		}
+		a := repo.Attempt{
+			No: no, ChannelID: candidate.ChannelID, Provider: candidate.ProviderCode,
+			UpstreamModel: candidate.UpstreamModel, Status: repo.UsageStatusOK,
+			LatencyMs: int(time.Since(start) / time.Millisecond),
+		}
+		if err != nil {
+			a.Status = repo.UsageStatusError
+			a.Error = strPtr(truncate(err.Error(), 512))
+		}
+		onAttempt(a)
+	}
+}
+
+func requestModel(body []byte) string {
+	var doc struct {
+		Model string `json:"model"`
+	}
+	_ = json.Unmarshal(body, &doc)
+	return doc.Model
+}
+
+func streamErrorFrame(clientProtocol string) []byte {
+	switch protocol.Normalize(clientProtocol) {
+	case protocol.AnthropicMessages:
+		return []byte("event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"upstream_error\"}}\n\n")
+	case protocol.Responses:
+		return []byte("event: error\ndata: {\"type\":\"error\",\"code\":\"upstream_error\",\"message\":\"upstream_error\",\"param\":null}\n\n")
+	default:
+		return []byte("data: {\"error\":{\"type\":\"api_error\",\"code\":\"upstream_error\",\"message\":\"upstream_error\"}}\n\n")
+	}
+}
 
 func strPtr(s string) *string {
 	if s == "" {
@@ -391,7 +465,7 @@ func strPtr(s string) *string {
 }
 
 func orDefault(s, fallback string) string {
-	if s == "" {
+	if strings.TrimSpace(s) == "" {
 		return fallback
 	}
 	return s

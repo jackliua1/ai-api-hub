@@ -13,12 +13,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/billing"
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/repo"
+	"ai-api-hub/internal/webhook"
 )
 
 // MaxBodyBytes caps /v1 bodies (nginx allows 10m; be no stricter than the
@@ -30,6 +33,7 @@ type Inbound struct {
 	BearerKey string
 	ClientIP  string
 	RequestID string
+	Protocol  string // empty preserves the Chat Completions entry point
 	Body      []byte
 }
 
@@ -55,6 +59,7 @@ type Service struct {
 	settler   *billing.Settler
 	daily     *billing.DailySpendRecorder
 	alerts    AlertRecorder
+	push      *webhook.AlertPusher // nil-safe: mirrors alerts to ALERT_WEBHOOK_URL
 
 	// now is injectable for deterministic multiplier behavior.
 	now func() time.Time
@@ -73,7 +78,16 @@ func NewService(authn *KeyAuthn, limiter *Limiter, routes *RouteSelector, picker
 	}
 }
 
-// ChatCompletion runs the whole pipeline for POST /v1/chat/completions.
+// WithAlertPusher attaches the design-4.13 webhook mirror (chainable, same
+// shape as KeyAuthn.WithArrearsSwitch). The pusher type lives in
+// internal/webhook so gateway and scheduler share one instance built in
+// main; nil (every test assembly that skips it) keeps alerts row-only.
+func (s *Service) WithAlertPusher(p *webhook.AlertPusher) *Service {
+	s.push = p
+	return s
+}
+
+// ChatCompletion runs the common pipeline for all three /v1 protocols.
 // It never returns an error: every outcome is written to out or through
 // writeError (once the stream is partially delivered no envelope is possible
 // anymore — only settlement remains).
@@ -92,10 +106,14 @@ func (s *Service) ChatCompletion(ctx context.Context, out http.ResponseWriter, w
 			WithCause(fmt.Errorf("body size %d", len(in.Body))))
 		return
 	}
-	parsed, err := parseChatRequest(in.Body)
+	parsed, err := parseRequest(in.Body, in.Protocol)
 	if err != nil {
-		fail(apperr.New(apperr.CodeMissingParam).WithOpenAICode("invalid_request").
-			WithCause(fmt.Errorf("decode chat body: %w", err)))
+		e := apperr.New(apperr.CodeMissingParam).WithOpenAICode("invalid_request")
+		var unsupported *protocol.UnsupportedError
+		if errors.As(err, &unsupported) {
+			e = e.WithOpenAICode("unsupported_protocol_feature").WithMessage("当前入口不支持此请求的协议特性")
+		}
+		fail(e.WithCause(fmt.Errorf("decode request body: %w", err)))
 		return
 	}
 
@@ -150,6 +168,31 @@ func (s *Service) ChatCompletion(ctx context.Context, out http.ResponseWriter, w
 			WithCause(fmt.Errorf("model %q has no eligible channel", parsed.Model)))
 		return
 	}
+	// Check each distinct upstream protocol before freezing funds. Unsupported
+	// request semantics do not consume a retry or a channel's rate allowance.
+	compatible := make([]repo.ChannelCandidate, 0, len(plan.Candidates))
+	checked := map[string]error{}
+	var conversionErr error
+	for _, candidate := range plan.Candidates {
+		target := protocol.Normalize(candidate.Protocol)
+		err, seen := checked[target]
+		if !seen {
+			_, err = protocol.ConvertRequest(parsed.raw, parsed.Protocol, target)
+			checked[target] = err
+		}
+		if err != nil {
+			conversionErr = err
+			continue
+		}
+		compatible = append(compatible, candidate)
+	}
+	if len(compatible) == 0 {
+		fail(apperr.New(apperr.CodeMissingParam).
+			WithMessage("当前模型的上游协议无法转换此请求，请移除不兼容的协议特性").
+			WithOpenAICode("unsupported_protocol_feature").WithCause(conversionErr))
+		return
+	}
+	plan.Candidates = compatible
 
 	// 6. Estimate + precheck + freeze (design 3.1 point 2 / 3.4 step 1).
 	promptEst := billing.EstimateTextTokens(parsed.promptText()) + billing.EstimateImageTokens(parsed.imageCount())
@@ -208,9 +251,12 @@ func (s *Service) runBuffered(ctx context.Context, out http.ResponseWriter, writ
 	iter func() (repo.ChannelCandidate, bool), served *repo.ChannelCandidate, estimate float64) {
 
 	var attempts []repo.Attempt
-	result, err := s.forwarder.Buffered(ctx, iter, parsed.raw, func(a repo.Attempt) {
+	result, err := s.forwarder.BufferedProtocol(ctx, iter, parsed.raw, parsed.Protocol, func(a repo.Attempt) {
 		attempts = append(attempts, a)
 	})
+	// Settlement and freeze release must survive a client cancellation.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
 	if err != nil {
 		// All channels failed: usage_logs error row, alert, freeze released,
 		// no money moved (design 3.2 错误请求的计费口径).
@@ -230,7 +276,7 @@ func (s *Service) runBuffered(ctx context.Context, out http.ResponseWriter, writ
 	settle.InputCost = served.InputCost // 渠道级成本 (design 3.4): the winner's prices
 	settle.OutputCost = served.OutputCost
 	settle.Attempts = attempts
-	if result.Precise && result.Usage.PromptTokens > 0 {
+	if result.Precise {
 		settle.PromptTokens = int(result.Usage.PromptTokens)
 	}
 	settle.CompletionTokens = int(result.Usage.CompletionTokens)
@@ -238,7 +284,7 @@ func (s *Service) runBuffered(ctx context.Context, out http.ResponseWriter, writ
 		// Estimation fallback (design 3.1 point 6): price the received
 		// completion text when the vendor stayed silent about usage.
 		settle.UsageSource = repo.UsageSourceEstimated
-		settle.CompletionTokens = int(billing.EstimateTextTokens(extractContent(result.Body)))
+		settle.CompletionTokens = int(billing.EstimateTextTokens(result.Content))
 	}
 	settle.FinishReason = result.FinishReason
 
@@ -249,7 +295,7 @@ func (s *Service) runBuffered(ctx context.Context, out http.ResponseWriter, writ
 		writeError(http.StatusInternalServerError, apperr.New(apperr.CodeInternal).WithCause(err))
 		return
 	}
-	_ = s.daily.Add(ctx, settle.KeyID, res.Cost)
+	s.recordDailySpend(ctx, settle.KeyID, res.Cost)
 
 	switch res.Status {
 	case billing.Settled:
@@ -269,9 +315,11 @@ func (s *Service) runStream(ctx context.Context, out http.ResponseWriter, writeE
 	iter func() (repo.ChannelCandidate, bool), served *repo.ChannelCandidate, estimate float64) {
 
 	var attempts []repo.Attempt
-	result, err := s.forwarder.Stream(ctx, out, iter, parsed.raw, func(a repo.Attempt) {
+	result, err := s.forwarder.StreamProtocol(ctx, out, iter, parsed.raw, parsed.Protocol, func(a repo.Attempt) {
 		attempts = append(attempts, a)
 	})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
 	if err != nil && errors.Is(err, ErrNoChannel) {
 		// Nothing was delivered: normal failure path.
 		s.recordFailure(ctx, settle, attempts, estimate, err)
@@ -287,7 +335,7 @@ func (s *Service) runStream(ctx context.Context, out http.ResponseWriter, writeE
 	settle.InputCost = served.InputCost // 渠道级成本 (design 3.4): the winner's prices
 	settle.OutputCost = served.OutputCost
 	settle.Attempts = attempts
-	if result.Precise && result.Usage.PromptTokens > 0 {
+	if result.Precise {
 		settle.PromptTokens = int(result.Usage.PromptTokens)
 		settle.CompletionTokens = int(result.Usage.CompletionTokens)
 	} else {
@@ -305,7 +353,7 @@ func (s *Service) runStream(ctx context.Context, out http.ResponseWriter, writeE
 			fmt.Sprintf("stream settlement error uid=%d req=%s: %v", settle.UserID, settle.RequestID, serr))
 		return
 	}
-	_ = s.daily.Add(ctx, settle.KeyID, res.Cost)
+	s.recordDailySpend(ctx, settle.KeyID, res.Cost)
 	if res.Status == billing.Failed {
 		s.alert(ctx, "settlement", res.UsageLogID, "warning",
 			fmt.Sprintf("stream settlement failed uid=%d req=%s cost=%.6f", settle.UserID, settle.RequestID, res.Cost))
@@ -313,6 +361,15 @@ func (s *Service) runStream(ctx context.Context, out http.ResponseWriter, writeE
 	if errors.Is(err, ErrClientDisconnected) {
 		// The broken write already ended the response; nothing more to send.
 		return
+	}
+}
+
+// recordDailySpend records the day's spend counter; a silent miss would
+// let heavy keys overshoot their daily limit until the next write succeeds,
+// so failures are logged instead of dropped.
+func (s *Service) recordDailySpend(ctx context.Context, keyID int64, cost float64) {
+	if err := s.daily.Add(ctx, keyID, cost); err != nil {
+		slog.Warn("gateway: daily spend record failed", "key_id", keyID, "error", err)
 	}
 }
 
@@ -336,12 +393,21 @@ func (s *Service) recordFailure(ctx context.Context, settle billing.SettleInput,
 		fmt.Sprintf("all channels failed req=%s model=%s usage_log=%d: %v", settle.RequestID, settle.Model, logID, cause))
 }
 
-// alert is the nil-safe alert recorder.
+// alert records the alert row (nil-safe recorder) and mirrors it to the
+// configured webhook after the row landed (design 4.13: 落库后推送, same
+// semantics as the scheduler tick). A failed UpsertOpen is logged and skips
+// the push — the row is the source of truth; Push itself swallows every
+// failure with a WARN, so neither side can fail the /v1 request path.
 func (s *Service) alert(ctx context.Context, sourceType string, sourceID int64, level, message string) {
 	if s.alerts == nil {
 		return
 	}
-	_ = s.alerts.UpsertOpen(ctx, sourceType, sourceID, level, truncate(message, 512))
+	msg := truncate(message, 512)
+	if err := s.alerts.UpsertOpen(ctx, sourceType, sourceID, level, msg); err != nil {
+		slog.Warn("gateway: record alert", "source_type", sourceType, "error", err)
+		return
+	}
+	s.push.Push(ctx, level, msg)
 }
 
 // lastChannelID: the attribution of a failed call is the last channel that

@@ -122,6 +122,21 @@ type AdminRequestRow struct {
 	ErrorMsg      *string         `json:"error_msg"`
 }
 
+// PublicPriceRule is the read-only sale-side rule exposed by GET /api/prices.
+// Purchase-side multipliers and all administrative data are intentionally absent.
+type PublicPriceRule struct {
+	ID             int64   `json:"id"`
+	Model          string  `json:"model"`
+	Label          string  `json:"label"`
+	StartTime      string  `json:"start_time"`
+	EndTime        string  `json:"end_time"`
+	Weekdays       []int16 `json:"weekdays"`
+	SaleMultiplier float64 `json:"sale_multiplier"`
+	EffectiveFrom  *string `json:"effective_from"`
+	EffectiveTo    *string `json:"effective_to"`
+	Status         string  `json:"status"`
+}
+
 // UsageRow is one aggregate row of the stats/usage endpoints. Exactly one
 // dimension group is set (date | model | api_key trio | user pair | channel
 // pair | provider pair); the metric set is fixed by 5.6. Admin rows add
@@ -147,6 +162,22 @@ type UsageRow struct {
 	Cost             float64  `json:"cost"`
 	UpstreamCost     *float64 `json:"upstream_cost"`
 	Profit           *float64 `json:"profit"`
+}
+
+// UserUsageRow is the safe user-side aggregate projection. Purchase cost and
+// profit are omitted entirely rather than serialized as null fields.
+type UserUsageRow struct {
+	Date             *string `json:"date,omitempty"`
+	Model            *string `json:"model,omitempty"`
+	APIKeyID         *int64  `json:"api_key_id,omitempty"`
+	KeyPrefix        *string `json:"key_prefix,omitempty"`
+	KeyName          *string `json:"key_name,omitempty"`
+	Calls            int64   `json:"calls"`
+	FailedCalls      int64   `json:"failed_calls"`
+	PromptTokens     int64   `json:"prompt_tokens"`
+	CompletionTokens int64   `json:"completion_tokens"`
+	TotalTokens      int64   `json:"total_tokens"`
+	Cost             float64 `json:"cost"`
 }
 
 // AdminUser is the management user row: the shared UserProfile field set
@@ -203,4 +234,21 @@ type SettlementRow struct {
 	Cost                float64   `json:"cost"`
 	BalanceAtSettlement *float64  `json:"balance_at_settlement"`
 	ErrorMsg            *string   `json:"error_msg"`
+}
+
+// Alert is one 告警列表 row (5.3/4.13). source_id is generic (provider/
+// channel/settlement/system objects all alert), so it serializes as the
+// nullable object id; the level set is info/warning/critical and status is
+// open/resolved. 首次 = created_at、最近 = last_seen_at（去重键刷新路径，
+// 4.13）; resolved_at is null while the alert is open.
+type Alert struct {
+	ID         int64      `json:"id"`
+	Level      string     `json:"level"`
+	SourceType string     `json:"source_type"`
+	SourceID   *int64     `json:"source_id"`
+	Message    string     `json:"message"`
+	Status     string     `json:"status"`
+	LastSeenAt time.Time  `json:"last_seen_at"`
+	CreatedAt  time.Time  `json:"created_at"`
+	ResolvedAt *time.Time `json:"resolved_at"`
 }

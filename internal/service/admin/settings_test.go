@@ -126,7 +126,7 @@ func TestInviteLifecycle(t *testing.T) {
 		}
 	}
 
-	page, err := f.invites.List(ctx, 1, 20)
+	page, err := f.invites.List(ctx, "", 1, 20)
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -186,6 +186,81 @@ func TestAnnouncementsPublishAndPublicRead(t *testing.T) {
 }
 
 func intPtr2(i int) *int { return &i }
+
+// TestReaderTypedTunables covers the six M3 typed reads: unset rows yield the
+// same defaults the consumers hardcoded pre-M3, a Put (which invalidates the
+// Redis snapshot) is visible on the next read, and a value that bypassed the
+// Put validation degrades to the default instead of failing the consumer.
+func TestReaderTypedTunables(t *testing.T) {
+	f := newOpsFixture(t)
+	ctx := context.Background()
+
+	// Unset settings table: compile-time defaults. The migration seeds every
+	// tunable row, so also delete one to prove the missing-row fallback.
+	for _, tc := range []struct {
+		name string
+		got  int
+		want int
+	}{
+		{"key rpm default", f.reader.KeyRPM(ctx), 60},
+		{"key concurrency default", f.reader.KeyConcurrency(ctx), 5},
+		{"login fail threshold default", f.reader.LoginFailThreshold(ctx), 5},
+		{"channel fail pct default", f.reader.ChannelFailRatePct(ctx), 50},
+		{"channel probe samples default", f.reader.ChannelProbeSamples(ctx), 10},
+		{"nonstream retries default", f.reader.NonstreamRetries(ctx), 3},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, tc.got, tc.want)
+		}
+	}
+	if _, err := f.pool.Exec(ctx, `DELETE FROM settings WHERE key = 'key_concurrency'`); err != nil {
+		t.Fatalf("delete key_concurrency: %v", err)
+	}
+	f.reader = adminsvc.NewReader(repo.NewSettingRepository(f.pool), nil) // bypass the stale snapshot
+	if got := f.reader.KeyConcurrency(ctx); got != 5 {
+		t.Errorf("missing key_concurrency read = %d, want default 5", got)
+	}
+
+	// A validated Put lands in the table and invalidates the cached snapshot.
+	updates := map[string]string{
+		"key_rate_limit_rpm":    "120",
+		"key_concurrency":       "8",
+		"login_fail_threshold":  "3",
+		"channel_fail_rate_pct": "40",
+		"channel_probe_samples": "15",
+		"nonstream_max_retries": "5",
+	}
+	if _, err := f.settings.Put(ctx, f.adminID, updates); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		got  int
+		want int
+	}{
+		{"key rpm from settings", f.reader.KeyRPM(ctx), 120},
+		{"key concurrency from settings", f.reader.KeyConcurrency(ctx), 8},
+		{"login threshold from settings", f.reader.LoginFailThreshold(ctx), 3},
+		{"channel fail pct from settings", f.reader.ChannelFailRatePct(ctx), 40},
+		{"channel probe samples from settings", f.reader.ChannelProbeSamples(ctx), 15},
+		{"nonstream retries from settings", f.reader.NonstreamRetries(ctx), 5},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s = %d, want %d", tc.name, tc.got, tc.want)
+		}
+	}
+
+	// Out-of-band garbage (an edit that skipped Put's validation) must not
+	// poison the consumer: every read degrades to its default. A cache-less
+	// reader sees the corrupted row immediately (no 30s snapshot in the way).
+	if _, err := f.pool.Exec(ctx, `UPDATE settings SET value = 'zero' WHERE key = 'key_rate_limit_rpm'`); err != nil {
+		t.Fatalf("corrupt setting: %v", err)
+	}
+	uncached := adminsvc.NewReader(repo.NewSettingRepository(f.pool), nil)
+	if got := uncached.KeyRPM(ctx); got != 60 {
+		t.Errorf("corrupt key_rate_limit_rpm read = %d, want default 60", got)
+	}
+}
 
 // testdbPool gives this package its own isolated schema (call once per test).
 func testdbPool(t *testing.T) *pgxpool.Pool {

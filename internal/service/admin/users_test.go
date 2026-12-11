@@ -225,14 +225,14 @@ func TestSearchFilters(t *testing.T) {
 		t.Fatalf("disable alpha: %v", err)
 	}
 
-	disabled, err := f.svc.Search(ctx, "", repo.StatusDisabled, "", 1, 20)
+	disabled, err := f.svc.Search(ctx, "", repo.StatusDisabled, "", "", 1, 20)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
 	if len(disabled.Items) != 1 || disabled.Items[0].ID != a.ID {
 		t.Errorf("disabled filter = %+v, want alpha only", disabled.Items)
 	}
-	byName, err := f.svc.Search(ctx, "alpha", "", "", 1, 20)
+	byName, err := f.svc.Search(ctx, "alpha", "", "", "", 1, 20)
 	if err != nil {
 		t.Fatalf("Search by name: %v", err)
 	}

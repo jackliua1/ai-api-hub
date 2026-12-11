@@ -25,6 +25,7 @@ type ChannelCandidate struct {
 	ProviderID      int64
 	ProviderCode    string
 	Adapter         string // providers.adapter: which internal/provider implements it
+	Protocol        string // resolved channel override or provider default
 	BaseURL         string
 	APIKeyEncrypted string
 	UpstreamModel   string
@@ -87,8 +88,8 @@ func (r *ModelRouteRepository) Route(ctx context.Context, model string) (RoutePl
 	}
 
 	rows, err := r.pool.Query(ctx, `
-		SELECT ch.id, ch.provider_id, p.code, p.adapter, ch.base_url, ch.api_key_encrypted,
-		       cm.upstream_model, cm.input_cost, cm.output_cost,
+		SELECT ch.id, ch.provider_id, p.code, p.adapter, COALESCE(NULLIF(ch.protocol, ''), p.protocol),
+		       ch.base_url, ch.api_key_encrypted, cm.upstream_model, cm.input_cost, cm.output_cost,
 		       ch.weight, ch.priority, ch.timeout_ms, ch.rate_limit_rpm, ch.extra_headers
 		FROM channel_models cm
 		JOIN channels ch ON ch.id = cm.channel_id
@@ -107,7 +108,7 @@ func (r *ModelRouteRepository) Route(ctx context.Context, model string) (RoutePl
 	for rows.Next() {
 		var c ChannelCandidate
 		if err := rows.Scan(
-			&c.ChannelID, &c.ProviderID, &c.ProviderCode, &c.Adapter, &c.BaseURL, &c.APIKeyEncrypted,
+			&c.ChannelID, &c.ProviderID, &c.ProviderCode, &c.Adapter, &c.Protocol, &c.BaseURL, &c.APIKeyEncrypted,
 			&c.UpstreamModel, &c.InputCost, &c.OutputCost,
 			&c.Weight, &c.Priority, &c.TimeoutMs, &c.RateLimitRPM, &c.ExtraHeaders,
 		); err != nil {

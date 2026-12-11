@@ -19,15 +19,27 @@ import (
 type SettlementService interface {
 	Collect(ctx context.Context, adminID, usageLogID int64) (billing.CollectResult, error)
 	Waive(ctx context.Context, adminID, usageLogID int64, reason string) error
-	List(ctx context.Context, status string, page, pageSize int) (contract.Page[repo.SettlementRow], error)
+	List(ctx context.Context, status, orderBy string, page, pageSize int) (contract.Page[repo.SettlementRow], error)
 }
 
-// ListSettlements handles GET /api/admin/settlements?status=&page=.
+// settlementSortKeys is the /settlements sort whitelist: front-end field name
+// → SQL expression over the usage_logs alias (cost = 应扣金额).
+var settlementSortKeys = map[string]string{
+	"created_at": "u.created_at",
+	"cost":       "u.cost",
+}
+
+// ListSettlements handles GET /api/admin/settlements?status=&sort=&order=&page=.
 func ListSettlements(svc SettlementService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		status := c.DefaultQuery("status", "failed")
 		page, pageSize := adminPaging(c)
-		result, err := svc.List(c.Request.Context(), status, page, pageSize)
+		orderBy, err := sortClause(c, settlementSortKeys, "")
+		if err != nil {
+			httpx.Error(c, err)
+			return
+		}
+		result, err := svc.List(c.Request.Context(), status, orderBy, page, pageSize)
 		if err != nil {
 			httpx.Error(c, err)
 			return

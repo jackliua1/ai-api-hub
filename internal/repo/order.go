@@ -191,8 +191,9 @@ type OrderAdminRow struct {
 }
 
 // ListAdmin filters by status ("all" or empty = every status) and a fuzzy q
-// over order_no/username.
-func (r *OrderRepository) ListAdmin(ctx context.Context, status, q string, limit, offset int) ([]OrderAdminRow, int, error) {
+// over order_no/username; orderBy is the sort whitelist literal ("" = default
+// id ordering).
+func (r *OrderRepository) ListAdmin(ctx context.Context, status, q, orderBy string, limit, offset int) ([]OrderAdminRow, int, error) {
 	where := " WHERE 1=1"
 	args := []any{}
 	if status != "" && status != "all" {
@@ -215,7 +216,7 @@ func (r *OrderRepository) ListAdmin(ctx context.Context, status, q string, limit
 		FROM orders o
 		JOIN users u ON u.id = o.user_id
 		LEFT JOIN users admin ON admin.id = o.confirmed_by` +
-		where + fmt.Sprintf(" ORDER BY o.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+		where + adminOrderClause(orderBy, "o.id DESC") + fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := r.pool.Query(ctx, query, args...)

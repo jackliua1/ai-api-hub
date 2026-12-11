@@ -14,6 +14,7 @@ import (
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/crypto"
 	"ai-api-hub/internal/gateway"
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/provider"
 	"ai-api-hub/internal/repo"
 )
@@ -68,12 +69,16 @@ func (t *ChannelTester) Test(ctx context.Context, channelID int64) (ChannelTestR
 	if err != nil {
 		return ChannelTestResult{OK: false, Error: err.Error()}, nil
 	}
+	resolvedProtocol, err := t.channels.ProtocolFor(ctx, channelID)
+	if err != nil {
+		return ChannelTestResult{}, apperr.New(apperr.CodeInternal).WithCause(err)
+	}
 
 	body := []byte(`{"model":"probe","max_tokens":1,"messages":[{"role":"user","content":"ping"}]}`)
 	req, err := adapter.BuildRequest(ctx, &provider.UpstreamRequest{
-		Model: "probe", Body: body,
+		Model: "probe", Body: body, Protocol: protocol.ChatCompletions,
 	}, &provider.Channel{
-		BaseURL: channel.BaseURL, APIKey: key,
+		BaseURL: channel.BaseURL, APIKey: key, Protocol: resolvedProtocol,
 		TimeoutMs: channel.TimeoutMs, ExtraHeaders: channel.ExtraHeaders,
 	})
 	if err != nil {

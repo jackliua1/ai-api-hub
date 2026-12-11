@@ -6,6 +6,7 @@ package user
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 
 	"github.com/gin-gonic/gin"
@@ -79,6 +80,10 @@ func CreateOrder(svc OrderService) gin.HandlerFunc {
 				return
 			}
 			in.ProofImageURL = &rel
+		} else if !errors.Is(ferr, http.ErrMissingFile) {
+			httpx.Error(c, apperr.New(apperr.CodeMissingParam).
+				WithMessage("凭证上传失败：无法解析表单文件").WithCause(ferr))
+			return
 		}
 
 		created, err := svc.Create(c.Request.Context(), uid, in)

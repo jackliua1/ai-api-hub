@@ -28,10 +28,12 @@ const lockTTL = 65 * time.Second
 
 // Deps is the scheduler's dependency set.
 type Deps struct {
-	Redis   *redis.Client
-	Pool    *pgxpool.Pool
-	Probes  HealthProber
-	Webhook string // ALERT_WEBHOOK_URL; empty = no push
+	Redis  *redis.Client
+	Pool   *pgxpool.Pool
+	Probes HealthProber
+	// Decrypt opens one channel's sealed upstream key for the balance tick
+	// (same master key the gateway's forwarder uses); nil disables the tick.
+	Decrypt func(sealed string) (string, error)
 }
 
 // HealthProber computes per-channel 5-minute failure rates and runs recovery
@@ -71,11 +73,12 @@ func Start(ctx context.Context, deps Deps) {
 		return nil
 	})
 
-	go run(ctx, deps, balanceInterval, "scheduler:balance", func(context.Context) error {
-		// Upstream balance checking needs per-vendor query APIs (3.8); none
-		// of the M2 adapters expose one, so this tick is a no-op placeholder
-		// that keeps the lock cadence and the log line honest.
-		return nil
+	go run(ctx, deps, balanceInterval, "scheduler:balance", func(ctx context.Context) error {
+		if deps.Decrypt == nil {
+			// No master key wired (test assemblies): nothing to decrypt.
+			return nil
+		}
+		return NewBalanceChecker(deps.Pool, deps.Decrypt).Check(ctx)
 	})
 }
 

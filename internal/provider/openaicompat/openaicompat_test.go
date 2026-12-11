@@ -82,7 +82,7 @@ func TestBuildRequestStreamAccept(t *testing.T) {
 	a := openaicompat.Adapter{}
 	req, err := a.BuildRequest(context.Background(), &provider.UpstreamRequest{
 		Model:  "m",
-		Body:   []byte(`{"model":"x"}`),
+		Body:   []byte(`{"model":"x","messages":[{"role":"user","content":"hi"}]}`),
 		Stream: true,
 	}, &provider.Channel{BaseURL: "https://api.x.com", APIKey: "k"})
 	if err != nil {

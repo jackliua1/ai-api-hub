@@ -84,6 +84,18 @@ func TestTransactionFieldSet(t *testing.T) {
 	assertSame(t, got, want, "transaction")
 }
 
+// TestAlertFieldSet pins the 4.13 告警行 wire fields: the dedup pair
+// created_at/last_seen_at, the generic source columns, and the nullable
+// resolution timestamp.
+func TestAlertFieldSet(t *testing.T) {
+	got := fieldNames(t, contract.Alert{})
+	want := []string{
+		"created_at", "id", "last_seen_at", "level", "message",
+		"resolved_at", "source_id", "source_type", "status",
+	}
+	assertSame(t, got, want, "alert")
+}
+
 func TestTotalTokensDerivation(t *testing.T) {
 	if got := contract.TotalTokens(120, 45); got != 165 {
 		t.Errorf("total = %d, want 165 (prompt + completion, design 5.6)", got)

@@ -13,6 +13,7 @@ import (
 
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/httpx"
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/repo"
 )
 
@@ -22,19 +23,20 @@ type ProviderRepo interface {
 	Create(ctx context.Context, in repo.CreateProviderInput) (repo.Provider, error)
 	GetByID(ctx context.Context, id int64) (repo.Provider, error)
 	ListWithCounts(ctx context.Context) ([]repo.ProviderWithCount, error)
-	Update(ctx context.Context, id int64, name, adapter string, website, remark *string, status string) (repo.Provider, error)
+	Update(ctx context.Context, id int64, in repo.UpdateProviderInput) (repo.Provider, error)
 	Delete(ctx context.Context, id int64) error
 	UpdateStatus(ctx context.Context, id int64, status string) (repo.Provider, error)
 }
 
 // providerRequest is the create/update body.
 type providerRequest struct {
-	Code    string  `json:"code"`
-	Name    string  `json:"name"`
-	Adapter string  `json:"adapter"`
-	Website *string `json:"website"`
-	Status  string  `json:"status"`
-	Remark  *string `json:"remark"`
+	Code     string  `json:"code"`
+	Name     string  `json:"name"`
+	Adapter  string  `json:"adapter"`
+	Protocol *string `json:"protocol"`
+	Website  *string `json:"website"`
+	Status   string  `json:"status"`
+	Remark   *string `json:"remark"`
 }
 
 // ListProviders handles GET /api/admin/providers.
@@ -72,9 +74,8 @@ func GetProvider(repos ProviderRepo) gin.HandlerFunc {
 // CreateProvider handles POST /api/admin/providers.
 func CreateProvider(repos ProviderRepo, audit Auditor) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var req providerRequest
-		if err := httpx.DecodeJSON(c, &req); err != nil {
-			httpx.Error(c, err)
+		req, ok := decodeProvider(c)
+		if !ok {
 			return
 		}
 		if req.Code == "" || req.Name == "" {
@@ -82,19 +83,24 @@ func CreateProvider(repos ProviderRepo, audit Auditor) gin.HandlerFunc {
 				WithMessage("参数缺失：code/name").WithCause(errors.New("code and name are required")))
 			return
 		}
+		wireProtocol := protocol.ChatCompletions
+		if req.Protocol != nil {
+			wireProtocol = protocol.Normalize(*req.Protocol)
+		}
 		created, err := repos.Create(c.Request.Context(), repo.CreateProviderInput{
-			Code:    req.Code,
-			Name:    req.Name,
-			Adapter: defaultAdapter(req.Adapter),
-			Website: req.Website,
-			Remark:  req.Remark,
+			Code:     req.Code,
+			Name:     req.Name,
+			Adapter:  defaultAdapter(req.Adapter),
+			Protocol: wireProtocol,
+			Website:  req.Website,
+			Remark:   req.Remark,
 		})
 		if err != nil {
 			httpx.Error(c, mapProviderErr(err))
 			return
 		}
 		audit.Write(c.Request.Context(), c, "provider.create", "providers", created.ID,
-			map[string]any{"code": created.Code, "adapter": created.Adapter})
+			map[string]any{"code": created.Code, "adapter": created.Adapter, "protocol": created.Protocol})
 		httpx.OK(c, providerBody(created, 0))
 	}
 }
@@ -106,19 +112,31 @@ func UpdateProvider(repos ProviderRepo, audit Auditor) gin.HandlerFunc {
 		if !ok {
 			return
 		}
-		var req providerRequest
-		if err := httpx.DecodeJSON(c, &req); err != nil {
-			httpx.Error(c, err)
+		req, ok := decodeProvider(c)
+		if !ok {
 			return
 		}
-		updated, err := repos.Update(c.Request.Context(), id,
-			req.Name, defaultAdapter(req.Adapter), req.Website, req.Remark, defaultStatus(req.Status, repo.ProviderStatusActive))
+		wireProtocol := protocol.ChatCompletions
+		if req.Protocol == nil {
+			current, err := repos.GetByID(c.Request.Context(), id)
+			if err != nil {
+				httpx.Error(c, mapProviderErr(err))
+				return
+			}
+			wireProtocol = protocol.Normalize(current.Protocol)
+		} else {
+			wireProtocol = protocol.Normalize(*req.Protocol)
+		}
+		updated, err := repos.Update(c.Request.Context(), id, repo.UpdateProviderInput{
+			Name: req.Name, Adapter: defaultAdapter(req.Adapter), Protocol: wireProtocol,
+			Website: req.Website, Remark: req.Remark, Status: defaultStatus(req.Status, repo.ProviderStatusActive),
+		})
 		if err != nil {
 			httpx.Error(c, mapProviderErr(err))
 			return
 		}
 		audit.Write(c.Request.Context(), c, "provider.update", "providers", id,
-			map[string]any{"name": updated.Name, "status": updated.Status})
+			map[string]any{"name": updated.Name, "status": updated.Status, "protocol": updated.Protocol})
 		httpx.OK(c, providerBody(updated, 0))
 	}
 }
@@ -155,12 +173,27 @@ func DeleteProvider(repos ProviderRepo, audit Auditor) gin.HandlerFunc {
 // providerBody is the shared serializer (admin fields only; nothing secret).
 func providerBody(p repo.Provider, channelCount int) gin.H {
 	body := gin.H{
-		"id": p.ID, "code": p.Code, "name": p.Name, "adapter": p.Adapter,
+		"id": p.ID, "code": p.Code, "name": p.Name, "adapter": p.Adapter, "protocol": p.Protocol,
 		"website": p.Website, "balance": p.Balance, "status": p.Status,
 		"remark": p.Remark, "channel_count": channelCount,
 		"created_at": p.CreatedAt.Format(time.RFC3339), "updated_at": p.UpdatedAt.Format(time.RFC3339),
 	}
 	return body
+}
+
+// decodeProvider preserves the legacy default and rejects unsupported protocols.
+func decodeProvider(c *gin.Context) (providerRequest, bool) {
+	var req providerRequest
+	if err := httpx.DecodeJSON(c, &req); err != nil {
+		httpx.Error(c, err)
+		return providerRequest{}, false
+	}
+	if req.Protocol != nil && !protocol.Valid(protocol.Normalize(*req.Protocol)) {
+		httpx.Error(c, apperr.New(apperr.CodeMissingParam).
+			WithMessage("参数非法：protocol").WithCause(errors.New("unsupported provider protocol")))
+		return providerRequest{}, false
+	}
+	return req, true
 }
 
 // mapProviderErr translates repo sentinels into business codes.

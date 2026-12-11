@@ -1,58 +1,90 @@
-// chat.go: the inbound /v1/chat/completions body, parsed once into the shape
-// the pipeline needs — model, stream, max_tokens, and the prompt size inputs
-// for the estimation fallback (text chars + image count, design 3.1 point 6).
+// chat.go parses the client protocols into the fields needed by the common
+// routing and billing pipeline. The original body is retained for the adapter.
 package gateway
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"ai-api-hub/internal/billing"
+	"ai-api-hub/internal/protocol"
 )
 
-// chatRequest is the parsed inbound body.
 type chatRequest struct {
 	Model     string
 	Stream    bool
+	Protocol  string
 	maxTokens int64
-	messages  json.RawMessage
 	raw       []byte
 
 	promptTextCached string
 	imageCountN      int
 }
 
-// parseChatRequest decodes and validates the minimal field set the pipeline
-// needs; everything else passes through to the vendor untouched.
 func parseChatRequest(body []byte) (chatRequest, error) {
+	return parseRequest(body, protocol.ChatCompletions)
+}
+
+func parseRequest(body []byte, wireProtocol string) (chatRequest, error) {
+	wireProtocol = protocol.Normalize(wireProtocol)
+	if _, err := protocol.ConvertRequest(body, wireProtocol, wireProtocol); err != nil {
+		return chatRequest{}, err
+	}
 	var doc struct {
-		Model     string          `json:"model"`
-		Stream    bool            `json:"stream"`
-		MaxTokens int64           `json:"max_tokens"`
-		Messages  json.RawMessage `json:"messages"`
+		Model               string          `json:"model"`
+		Stream              bool            `json:"stream"`
+		MaxTokens           int64           `json:"max_tokens"`
+		MaxCompletionTokens int64           `json:"max_completion_tokens"`
+		MaxOutputTokens     int64           `json:"max_output_tokens"`
+		Messages            json.RawMessage `json:"messages"`
+		Input               json.RawMessage `json:"input"`
+		System              json.RawMessage `json:"system"`
+		Instructions        json.RawMessage `json:"instructions"`
+		Tools               json.RawMessage `json:"tools"`
+		N                   int64           `json:"n"`
+		Background          bool            `json:"background"`
 	}
 	if err := json.Unmarshal(body, &doc); err != nil {
 		return chatRequest{}, fmt.Errorf("invalid json: %w", err)
 	}
-	if doc.Model == "" {
-		return chatRequest{}, fmt.Errorf("model is required")
+	if wireProtocol == protocol.Responses && doc.Background {
+		return chatRequest{}, &protocol.UnsupportedError{Feature: "background execution requires asynchronous billing"}
 	}
-	if len(doc.Messages) == 0 {
-		return chatRequest{}, fmt.Errorf("messages is required")
+	if doc.MaxTokens < 0 || doc.MaxCompletionTokens < 0 || doc.MaxOutputTokens < 0 || doc.N < 0 {
+		return chatRequest{}, fmt.Errorf("token limits and n must not be negative")
 	}
-
-	parsed := chatRequest{
-		Model:     doc.Model,
-		Stream:    doc.Stream,
-		maxTokens: doc.MaxTokens,
-		messages:  doc.Messages,
-		raw:       body,
+	maxTokens := doc.MaxTokens
+	if doc.MaxCompletionTokens > 0 {
+		maxTokens = doc.MaxCompletionTokens
 	}
-	parsed.extractPrompt()
+	if wireProtocol == protocol.Responses {
+		maxTokens = doc.MaxOutputTokens
+	}
+	if doc.N > 1 {
+		budget := maxTokens
+		if budget == 0 {
+			budget = billing.DefaultMaxCompletionTokens
+		}
+		if doc.N > 128 || budget > (1<<63-1)/doc.N {
+			return chatRequest{}, fmt.Errorf("n or output token budget is too large")
+		}
+		maxTokens = budget * doc.N
+	}
+	parsed := chatRequest{Model: doc.Model, Stream: doc.Stream, Protocol: wireProtocol, maxTokens: maxTokens, raw: body}
+	var text strings.Builder
+	for _, part := range []json.RawMessage{doc.System, doc.Instructions, doc.Messages, doc.Input} {
+		estimateContent(part, &text, &parsed.imageCountN)
+	}
+	// Tool definitions and arguments consume prompt tokens as well.
+	if len(doc.Tools) != 0 && !bytes.Equal(doc.Tools, []byte("null")) {
+		text.Write(doc.Tools)
+	}
+	parsed.promptTextCached = text.String()
 	return parsed, nil
 }
 
-// maxTokensOr reports the output budget for the estimate (0 → default 4096).
 func (c chatRequest) maxTokensOr() int64 {
 	if c.maxTokens > 0 {
 		return c.maxTokens
@@ -60,59 +92,115 @@ func (c chatRequest) maxTokensOr() int64 {
 	return billing.DefaultMaxCompletionTokens
 }
 
-// promptText concatenates every text part of every message — the estimation
-// input (design 3.1 point 6: 中文 1 token/字，其余 4 字符/token).
 func (c *chatRequest) promptText() string { return c.promptTextCached }
+func (c *chatRequest) imageCount() int    { return c.imageCountN }
 
-// imageCount reports how many image parts the prompt carries (500 tokens each).
-func (c *chatRequest) imageCount() int { return c.imageCountN }
-
-// extractPrompt walks messages[].content, which OpenAI-compatible bodies
-// carry either as a plain string or as an array of typed parts.
-func (c *chatRequest) extractPrompt() {
-	var msgs []struct {
-		Content json.RawMessage `json:"content"`
+// estimateContent counts text, tool arguments/results, and image parts without
+// translating native-only features just to produce a conservative estimate.
+func estimateContent(raw json.RawMessage, text *strings.Builder, images *int) {
+	var value any
+	if len(raw) == 0 || json.Unmarshal(raw, &value) != nil {
+		return
 	}
-	if err := json.Unmarshal(c.messages, &msgs); err != nil {
-		return // estimation degrades to the 1024-token floor; never fatal
-	}
-	for _, m := range msgs {
-		var text string
-		if err := json.Unmarshal(m.Content, &text); err == nil {
-			c.promptTextCached += text
-			continue
-		}
-		var parts []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			ImageURL any    `json:"image_url"`
-		}
-		if err := json.Unmarshal(m.Content, &parts); err != nil {
-			continue
-		}
-		for _, p := range parts {
-			switch p.Type {
-			case "text":
-				c.promptTextCached += p.Text
-			case "image_url":
-				c.imageCountN++
+	var visit func(any)
+	visit = func(v any) {
+		switch v := v.(type) {
+		case string:
+			text.WriteString(v)
+		case []any:
+			for _, item := range v {
+				visit(item)
+			}
+		case map[string]any:
+			kind, _ := v["type"].(string)
+			if kind == "image_url" || kind == "image" || kind == "input_image" {
+				*images++
+				return
+			}
+			for _, key := range []string{"text", "content", "input", "output", "arguments", "tool_calls", "function", "name"} {
+				if part, ok := v[key]; ok {
+					// Anthropic tool input can be an arbitrary JSON object.
+					if key == "input" {
+						if b, err := json.Marshal(part); err == nil {
+							text.Write(b)
+						}
+					} else {
+						visit(part)
+					}
+				}
 			}
 		}
 	}
+	visit(value)
 }
 
-// extractContent pulls choices[0].message.content out of a buffered
-// completion body — the estimation input when usage was missing.
-func extractContent(body []byte) string {
+// responseAccounting reads protocol-specific output for the estimation fallback
+// and maps the native stop reason into the existing usage log vocabulary.
+func responseAccounting(body []byte, wireProtocol string) (string, string) {
 	var doc struct {
 		Choices []struct {
 			Message struct {
-				Content string `json:"content"`
+				Content   json.RawMessage `json:"content"`
+				ToolCalls json.RawMessage `json:"tool_calls"`
 			} `json:"message"`
+			FinishReason string `json:"finish_reason"`
 		} `json:"choices"`
+		Content           json.RawMessage `json:"content"`
+		Output            json.RawMessage `json:"output"`
+		StopReason        string          `json:"stop_reason"`
+		Status            string          `json:"status"`
+		IncompleteDetails struct {
+			Reason string `json:"reason"`
+		} `json:"incomplete_details"`
 	}
-	if err := json.Unmarshal(body, &doc); err != nil || len(doc.Choices) == 0 {
-		return ""
+	if json.Unmarshal(body, &doc) != nil {
+		return "", ""
 	}
-	return doc.Choices[0].Message.Content
+	var text strings.Builder
+	images := 0
+	finish := ""
+	switch protocol.Normalize(wireProtocol) {
+	case protocol.AnthropicMessages:
+		estimateContent(doc.Content, &text, &images)
+		switch doc.StopReason {
+		case "end_turn", "stop_sequence":
+			finish = "stop"
+		case "max_tokens":
+			finish = "length"
+		case "tool_use":
+			finish = "tool_calls"
+		default:
+			finish = doc.StopReason
+		}
+	case protocol.Responses:
+		estimateContent(doc.Output, &text, &images)
+		if doc.Status == "incomplete" {
+			finish = "length"
+		} else if doc.Status == "completed" {
+			finish = "stop"
+			var items []struct {
+				Type string `json:"type"`
+			}
+			_ = json.Unmarshal(doc.Output, &items)
+			for _, item := range items {
+				if item.Type == "function_call" {
+					finish = "tool_calls"
+				}
+			}
+		}
+	default:
+		for _, choice := range doc.Choices {
+			estimateContent(choice.Message.Content, &text, &images)
+			estimateContent(choice.Message.ToolCalls, &text, &images)
+			if finish == "" {
+				finish = choice.FinishReason
+			}
+		}
+	}
+	return text.String(), finish
+}
+
+func extractContent(body []byte) string {
+	content, _ := responseAccounting(body, protocol.ChatCompletions)
+	return content
 }

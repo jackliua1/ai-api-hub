@@ -142,6 +142,20 @@ func (s *SettingsService) invalidate(ctx context.Context) {
 	}
 }
 
+// Runtime defaults of the tunables below. Each mirrors the constant its
+// consumer pins today (gateway limiter 60/5 and proxy 3, auth lockout 5,
+// health inspector 50/10) so a settings row absent/unreadable keeps the exact
+// pre-M3 behaviour. Consumers that run without an injected reader fall back
+// to their own identical constants — the two sets must stay in sync.
+const (
+	DefaultKeyRPMSetting         = 60
+	DefaultKeyConcurrencySetting = 5
+	DefaultLoginFailThreshold    = auth.DefaultFailThreshold // single source of truth for the lockout default
+	DefaultChannelFailRatePct    = 50
+	DefaultChannelProbeSamples   = 10
+	DefaultNonstreamRetries      = 3
+)
+
 // Reader is the cached settings reader the runtime consumers use
 // (register_mode provider, arrears switch, limiter defaults). A Redis error
 // degrades to the database read; both failing yields the caller's default.
@@ -173,6 +187,59 @@ func (r *Reader) RegisterMode(ctx context.Context) (auth.RegisterMode, error) {
 		return auth.RegisterModeOpen, nil
 	}
 	return auth.ParseRegisterMode(v)
+}
+
+// KeyRPM returns the per-key RPM default of design 5.4 for keys whose own
+// rate_limit_rpm is unset (fallback 60).
+func (r *Reader) KeyRPM(ctx context.Context) int {
+	return r.intSetting(ctx, SettingKeyRPM, DefaultKeyRPMSetting)
+}
+
+// KeyConcurrency returns the per-key concurrency default (fallback 5).
+func (r *Reader) KeyConcurrency(ctx context.Context) int {
+	return r.intSetting(ctx, SettingKeyConcurrency, DefaultKeyConcurrencySetting)
+}
+
+// LoginFailThreshold returns the login-lockout threshold of design 3.5
+// (fallback 5 — the same value auth.DefaultFailThreshold pins).
+func (r *Reader) LoginFailThreshold(ctx context.Context) int {
+	return r.intSetting(ctx, SettingLoginFailThreshold, DefaultLoginFailThreshold)
+}
+
+// ChannelFailRatePct returns the health-inspection trip threshold of design
+// 3.8 (fallback 50).
+func (r *Reader) ChannelFailRatePct(ctx context.Context) int {
+	return r.intSetting(ctx, SettingChannelFailRatePct, DefaultChannelFailRatePct)
+}
+
+// ChannelProbeSamples returns the minimum breaker samples a trip needs
+// (fallback 10).
+func (r *Reader) ChannelProbeSamples(ctx context.Context) int {
+	return r.intSetting(ctx, SettingChannelProbeSamples, DefaultChannelProbeSamples)
+}
+
+// NonstreamRetries returns the non-stream retry budget of design 3.2
+// (fallback 3).
+func (r *Reader) NonstreamRetries(ctx context.Context) int {
+	return r.intSetting(ctx, SettingNonstreamRetries, DefaultNonstreamRetries)
+}
+
+// intSetting parses key as a positive integer with the ArrearsBlock fallback
+// contract: unset, unreadable (Redis down AND database down) or malformed
+// values degrade to def instead of failing the runtime path being tuned — a
+// settings hiccup must never take the gateway or a scheduler tick with it.
+// Values are validated on write (settingsSpec), so the malformed branch only
+// fires on out-of-band database edits.
+func (r *Reader) intSetting(ctx context.Context, key string, def int) int {
+	v, err := r.Get(ctx, key)
+	if err != nil {
+		return def
+	}
+	n, perr := strconv.Atoi(strings.TrimSpace(v))
+	if perr != nil || n <= 0 {
+		return def
+	}
+	return n
 }
 
 // Get returns one setting: cache → database → ("", err).

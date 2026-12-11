@@ -147,8 +147,8 @@ func TestRunMigrationsTwiceSecondRunIsNoOp(t *testing.T) {
 		t.Fatalf("first RunMigrations: %v", err)
 	}
 	first := appliedVersions(t, pool)
-	// Lexical order, one entry per applied file (0001_init + 0002_gateway_billing).
-	wantVersions := []string{"0001_init", "0002_gateway_billing", "0003_m3_operations"}
+	// Lexical order, one entry per applied migration.
+	wantVersions := []string{"0001_init", "0002_gateway_billing", "0003_m3_operations", "0004_upstream_protocols"}
 	if !equalStrings(first, wantVersions) {
 		t.Fatalf("applied versions after first run = %v, want %v", first, wantVersions)
 	}

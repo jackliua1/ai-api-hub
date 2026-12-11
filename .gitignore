@@ -10,6 +10,14 @@
 *.test
 *.out
 
+# frontend
+/web/node_modules/
+/web/dist/
+/web/coverage/
+/web/.vite/
+/web/playwright-report/
+/web/test-results/
+
 # env & secrets
 .env
 .env.local
@@ -30,3 +38,6 @@
 
 # browser automation artifacts
 /.playwright-mcp/
+
+# editor agent artifacts
+/.zcode/

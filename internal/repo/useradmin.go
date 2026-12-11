@@ -46,10 +46,22 @@ func NewUserAdminRepository(pool *pgxpool.Pool) *UserAdminRepository {
 
 // ErrUsernameTaken is reused from user.go; the admin Create maps it the same.
 
+// adminOrderClause renders the ORDER BY fragment shared by the admin list
+// queries: orderBy is a whitelist literal built by the handler's sort parser
+// (never raw user text), and idExpr stays as the tiebreaker so pages remain
+// deterministic on ties; an empty orderBy keeps the default ordering.
+func adminOrderClause(orderBy, idExpr string) string {
+	if orderBy == "" {
+		return " ORDER BY " + idExpr
+	}
+	return " ORDER BY " + orderBy + ", " + idExpr
+}
+
 // Search returns one page of users filtered by q (username substring OR the
 // exact numeric id) and exact status/role, with the 5.3 aggregates as scalar
-// subqueries — one query, page-sized work.
-func (r *UserAdminRepository) Search(ctx context.Context, q, status, role string, limit, offset int) ([]AdminUserRow, int, error) {
+// subqueries — one query, page-sized work. orderBy is the sort whitelist
+// literal ("" = default id ordering).
+func (r *UserAdminRepository) Search(ctx context.Context, q, status, role, orderBy string, limit, offset int) ([]AdminUserRow, int, error) {
 	where := " WHERE 1=1"
 	args := []any{}
 	if q != "" {
@@ -80,7 +92,7 @@ func (r *UserAdminRepository) Search(ctx context.Context, q, status, role string
 		       (SELECT count(*) FROM api_keys k WHERE k.user_id = u.id)
 		FROM users u
 		LEFT JOIN users inv ON inv.id = u.invited_by` +
-		where + fmt.Sprintf(" ORDER BY u.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+		where + adminOrderClause(orderBy, "u.id DESC") + fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := r.pool.Query(ctx, query, args...)
@@ -106,7 +118,7 @@ func (r *UserAdminRepository) Search(ctx context.Context, q, status, role string
 
 // GetDetail returns one user's admin row; a missing id is ErrNotFound.
 func (r *UserAdminRepository) GetDetail(ctx context.Context, id int64) (AdminUserRow, error) {
-	rows, _, err := r.Search(ctx, fmt.Sprint(id), "", "", 1, 0)
+	rows, _, err := r.Search(ctx, fmt.Sprint(id), "", "", "", 1, 0)
 	if err != nil {
 		return AdminUserRow{}, err
 	}

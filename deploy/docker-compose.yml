@@ -8,6 +8,8 @@ x-backend-env: &backend-env
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET required - copy deploy/.env.example to deploy/.env}
   ENCRYPT_KEY: ${ENCRYPT_KEY:?ENCRYPT_KEY required - copy deploy/.env.example to deploy/.env}
   PORT: ${PORT:-8080}
+  # Design 4.13: scheduler alert push (飞书/企微 robot); empty = disabled.
+  ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
   ADMIN_USERNAME: ${ADMIN_USERNAME:-}
   ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
 
@@ -77,6 +79,8 @@ services:
         GOPROXY: ${GOPROXY:-https://proxy.golang.org,direct}
     image: ai-api-hub:local
     command: ["/app/server"]
+    volumes:
+      - uploads:/app/uploads
     environment:
       <<: *backend-env
     depends_on:
@@ -95,7 +99,10 @@ services:
     restart: unless-stopped
 
   web:
-    image: nginx:alpine
+    build:
+      context: ../web
+      dockerfile: Dockerfile
+    image: ai-api-hub-web:local
     volumes:
       - ./nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
@@ -113,3 +120,4 @@ services:
 volumes:
   pgdata:
   redisdata:
+  uploads:

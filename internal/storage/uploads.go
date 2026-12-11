@@ -1,6 +1,6 @@
 // Package storage saves user uploads (design section 6 上传): transfer
-// proof images land in uploads/ under random names — Nginx serves the
-// directory read-only, never executes from it.
+// proof images land in uploads/ under random names and are read through
+// the authenticated admin order-proof handler.
 package storage
 
 import (
@@ -41,6 +41,9 @@ func SaveProof(root string, filename string, r io.Reader) (string, error) {
 	}
 	if n > MaxProofBytes {
 		return "", fmt.Errorf("%w: file exceeds 5 MiB", ErrUploadRejected)
+	}
+	if n == 0 || !proofContentMatches(ext, buf[:n]) {
+		return "", fmt.Errorf("%w: image content does not match extension", ErrUploadRejected)
 	}
 
 	dir := filepath.Join(root, "proofs", time.Now().UTC().Format("200601"))

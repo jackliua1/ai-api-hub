@@ -43,6 +43,15 @@ type UserProfile struct {
 	Arrears         *bool    `json:"arrears"`
 }
 
+// ProfileIndicators are optional values enriched only by GET /api/user/profile.
+// Login and registration keep using UserProfileOf without statistics or cache reads.
+type ProfileIndicators struct {
+	LowBalance      *bool
+	AvailableTokens *float64
+	Frozen          *float64
+	Arrears         *bool
+}
+
 // UserProfileOf projects one stored user onto the wire contract. Deliberately
 // absent: password_hash, invited_by, signup_source, agreed_at/…_version,
 // remark and updated_at — those are admin-side or internal-only fields of

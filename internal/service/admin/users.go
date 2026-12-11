@@ -232,13 +232,15 @@ func (s *Users) ResetPassword(ctx context.Context, adminID, userID int64, newPas
 	return nil
 }
 
-// Search returns the admin user page (design 5.3 GET /users?q=&status=&role=).
-func (s *Users) Search(ctx context.Context, q, status, role string, page, pageSize int) (contract.Page[contract.AdminUser], error) {
+// Search returns the admin user page (design 5.3 GET /users?q=&status=&role=
+// plus the sort whitelist of the admin handler); orderBy is the pre-built SQL
+// fragment and "" keeps the repository default.
+func (s *Users) Search(ctx context.Context, q, status, role, orderBy string, page, pageSize int) (contract.Page[contract.AdminUser], error) {
 	if page < 1 || pageSize < 1 || pageSize > 100 {
 		return contract.Page[contract.AdminUser]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数非法：page/page_size")
 	}
-	rows, total, err := s.repo.Search(ctx, q, status, role, pageSize, (page-1)*pageSize)
+	rows, total, err := s.repo.Search(ctx, q, status, role, orderBy, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return contract.Page[contract.AdminUser]{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}

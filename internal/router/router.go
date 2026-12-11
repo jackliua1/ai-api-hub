@@ -88,14 +88,17 @@ type Deps struct {
 	V1Models openaihandler.ModelsDeps
 
 	// Orders serves the user-side recharge endpoints; nil disables them.
-	Orders handleruser.OrderService
-	Panel  handleruser.PanelRepo
+	Orders         handleruser.OrderService
+	Panel          handleruser.PanelRepo
+	ProfileMetrics handleruser.ProfileEnricher
 
 	// Admin services; nil disables the admin panel (plain router tests).
 	Providers     adminhandler.ProviderRepo
 	Channels      adminhandler.ChannelService
 	Pricing       *adminhandler.Pricing
 	AdminOrders   adminhandler.OrderAdminService
+	OrderProofs   adminhandler.OrderProofReader
+	UploadRoot    string // shared with user uploads; empty defaults to uploads
 	Settlements   adminhandler.SettlementService
 	Users         adminhandler.UsersAdminService
 	AdminKeys     *apikey.Service
@@ -105,6 +108,7 @@ type Deps struct {
 	PublicAnnc    *adminhandler.AnnouncementsService
 	AuditQuery    *repo.AuditQueryRepository
 	RequestSearch *repo.RequestSearchRepository
+	Alerts        *repo.AlertRepository
 	Stats         adminhandler.StatsReader
 	ChannelTest   *adminsvc.ChannelTester
 	Prices        *repo.ModelPriceRepository
@@ -153,14 +157,17 @@ func New(d Deps) *gin.Engine {
 	// the model/price/rule handlers on the same group.
 	MountAdmin(authed.Group("/api/admin", middleware.AdminOnly()), adminhandler.AdminDeps{
 		Providers: d.Providers, Channels: d.Channels, Pricing: d.Pricing,
-		AdminOrders: d.AdminOrders, Settlements: d.Settlements,
-		Users: d.Users, AdminKeys: d.AdminKeys,
+		AdminOrders: d.AdminOrders, OrderProofs: d.OrderProofs, UploadRoot: d.UploadRoot,
+		Settlements: d.Settlements,
+		Users:       d.Users, AdminKeys: d.AdminKeys,
 		Invites: d.Invites, Announce: d.Announce, Settings: d.Settings,
 		Auditor:    d.Admin,
-		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch, Stats: d.Stats, ChannelTest: d.ChannelTest,
+		AuditQuery: d.AuditQuery, RequestSearch: d.RequestSearch,
+		Alerts: d.Alerts,
+		Stats:  d.Stats, ChannelTest: d.ChannelTest,
 		Panel: d.Panel,
 	})
-	authed.GET("/api/user/profile", handleruser.Profile(d.Auth))
+	authed.GET("/api/user/profile", handleruser.Profile(d.Auth, d.ProfileMetrics))
 	authed.PUT("/api/user/password", handleruser.ChangePassword(d.Auth))
 	authed.GET("/api/user/keys", handleruser.ListKeys(d.Keys))
 	authed.POST("/api/user/keys", handleruser.IssueKey(d.Keys))
@@ -182,6 +189,8 @@ func New(d Deps) *gin.Engine {
 	// NOT the JWT group. Nginx already streams /v1/ unbuffered.
 	if d.V1 != nil {
 		r.POST("/v1/chat/completions", openaihandler.ChatCompletion(d.V1))
+		r.POST("/v1/messages", openaihandler.Messages(d.V1))
+		r.POST("/v1/responses", openaihandler.Responses(d.V1))
 	}
 	if d.V1 != nil && d.V1Authn != nil {
 		r.GET("/v1/models", openaihandler.Models(func(ctx context.Context, key, ip, model string) ([]string, error) {
@@ -223,9 +232,16 @@ func MountAdmin(admin *gin.RouterGroup, deps adminhandler.AdminDeps) {
 		admin.POST("/orders/:id/confirm", adminhandler.ConfirmOrder(deps.AdminOrders, deps.Auditor))
 		admin.POST("/orders/:id/reject", adminhandler.RejectOrder(deps.AdminOrders, deps.Auditor))
 	}
+	if deps.OrderProofs != nil {
+		root := deps.UploadRoot
+		if root == "" {
+			root = "uploads"
+		}
+		admin.GET("/orders/:id/proof", adminhandler.OrderProof(deps.OrderProofs, root))
+	}
 	adminhandler.MountUsers(admin, deps.Users, deps.AdminKeys, deps.Auditor, deps.Panel)
-	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings)
-	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch, deps.ChannelTest)
+	adminhandler.MountOperations(admin, deps.Invites, deps.Announce, deps.Settings, deps.Alerts, deps.Auditor)
+	adminhandler.MountQueries(admin, deps.AuditQuery, deps.RequestSearch, deps.Alerts, deps.ChannelTest)
 	adminhandler.MountStats(admin, deps.Stats)
 	if deps.Settlements != nil {
 		admin.GET("/settlements", adminhandler.ListSettlements(deps.Settlements))

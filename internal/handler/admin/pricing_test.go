@@ -6,6 +6,7 @@ package admin_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -104,6 +105,53 @@ func TestModelCrudAndSaleFloor(t *testing.T) {
 	w = adminCall(t, h, http.MethodDelete, "/api/admin/models/deepseek-chat", "")
 	if w.Code != http.StatusConflict {
 		t.Errorf("delete with refs = %d, want 409", w.Code)
+	}
+}
+
+func TestAdminPricingListsOffSaleModelsForRelisting(t *testing.T) {
+	h, _ := newPricingHarness(t)
+	ctx := context.Background()
+	prices := repo.NewModelPriceRepository(h.pool)
+	for _, model := range []repo.ModelPrice{
+		{ModelName: "off-model", InputSale: 1, OutputSale: 2, Status: "off"},
+		{ModelName: "on-model", InputSale: 1, OutputSale: 2, Status: "on"},
+	} {
+		if _, err := prices.Create(ctx, model); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{"/api/admin/models", "/api/admin/prices"} {
+		w := adminCall(t, h, http.MethodGet, path, "")
+		var env struct {
+			Data struct {
+				Items []struct {
+					Model  string `json:"model"`
+					Status string `json:"status"`
+				} `json:"items"`
+				Total int `json:"total"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || env.Data.Total != 2 || len(env.Data.Items) != 2 {
+			t.Fatalf("%s = %d %s; want both models", path, w.Code, w.Body.String())
+		}
+		if env.Data.Items[0].Model != "off-model" || env.Data.Items[0].Status != "off" {
+			t.Errorf("%s hides the off-sale model: %s", path, w.Body.String())
+		}
+	}
+	onSale, err := prices.ListOnSale(ctx)
+	if err != nil || len(onSale) != 1 || onSale[0].ModelName != "on-model" {
+		t.Fatalf("public on-sale read = %+v, %v; want on-model only", onSale, err)
+	}
+	w := adminCall(t, h, http.MethodPut, "/api/admin/models/off-model", `{"status":"on"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("relist = %d %s", w.Code, w.Body.String())
+	}
+	onSale, err = prices.ListOnSale(ctx)
+	if err != nil || len(onSale) != 2 {
+		t.Fatalf("on-sale models after relisting = %+v, %v; want both models", onSale, err)
 	}
 }
 

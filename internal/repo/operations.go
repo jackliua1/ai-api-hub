@@ -50,8 +50,9 @@ func (r *InviteAdminRepository) CreateTx(ctx context.Context, tx pgx.Tx, code st
 	return id, nil
 }
 
-// List returns the admin invite page, newest first.
-func (r *InviteAdminRepository) List(ctx context.Context, limit, offset int) ([]InviteRow, int, error) {
+// List returns the admin invite page; orderBy is the sort whitelist literal
+// ("" = default id ordering).
+func (r *InviteAdminRepository) List(ctx context.Context, orderBy string, limit, offset int) ([]InviteRow, int, error) {
 	var total int
 	if err := r.pool.QueryRow(ctx, `SELECT count(*) FROM invites`).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("repo: count invites: %w", err)
@@ -59,8 +60,8 @@ func (r *InviteAdminRepository) List(ctx context.Context, limit, offset int) ([]
 	rows, err := r.pool.Query(ctx, `
 		SELECT i.id, i.code, i.max_uses, i.used_count, i.status, a.username, i.created_at
 		FROM invites i
-		LEFT JOIN users a ON a.id = i.created_by
-		ORDER BY i.id DESC LIMIT $1 OFFSET $2`, limit, offset)
+		LEFT JOIN users a ON a.id = i.created_by`+
+		adminOrderClause(orderBy, "i.id DESC")+fmt.Sprintf(" LIMIT $1 OFFSET $2"), limit, offset)
 	if err != nil {
 		return nil, 0, fmt.Errorf("repo: list invites: %w", err)
 	}

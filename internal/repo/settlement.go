@@ -40,8 +40,9 @@ const settlementColumns = `u.id, u.user_id, u2.username, u.request_id, u.model,
 	u.cost, u.balance_at_settlement, u.error_msg, u.settlement, u.created_at`
 
 // List returns one page of the settlement list; status filters
-// failed|collected|waived|all (design 5.3: 默认 failed).
-func (r *SettlementRepository) List(ctx context.Context, status string, limit, offset int) ([]SettlementRow, int, error) {
+// failed|collected|waived|all (design 5.3: 默认 failed). orderBy is the sort
+// whitelist literal ("" = default id ordering).
+func (r *SettlementRepository) List(ctx context.Context, status, orderBy string, limit, offset int) ([]SettlementRow, int, error) {
 	where := " WHERE u.settlement IS NOT NULL"
 	args := []any{}
 	switch status {
@@ -64,7 +65,7 @@ func (r *SettlementRepository) List(ctx context.Context, status string, limit, o
 	query := `SELECT ` + settlementColumns + `
 		FROM usage_logs u
 		JOIN users u2 ON u2.id = u.user_id` +
-		where + fmt.Sprintf(" ORDER BY u.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+		where + adminOrderClause(orderBy, "u.id DESC") + fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := r.pool.Query(ctx, query, args...)

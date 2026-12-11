@@ -4,11 +4,16 @@ package user_test
 // keys_test.go — multipart parsing is the interesting part.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +75,19 @@ func TestCreateOrderMultipart(t *testing.T) {
 	writer := multipart.NewWriter(body)
 	_ = writer.WriteField("amount", "66.5")
 	_ = writer.WriteField("contact_remark", "尾号 8888")
-	_, _ = writer.CreateFormFile("proof", "proof.png")
+	img := image.NewRGBA(image.Rect(0, 0, 1, 1))
+	img.Set(0, 0, color.White)
+	var proof bytes.Buffer
+	if err := png.Encode(&proof, img); err != nil {
+		t.Fatal(err)
+	}
+	part, err := writer.CreateFormFile("proof", "proof.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(proof.Bytes()); err != nil {
+		t.Fatal(err)
+	}
 	writer.Close()
 
 	req := httptest.NewRequest(http.MethodPost, "/api/user/orders", strings.NewReader(body.String()))
@@ -90,6 +107,42 @@ func TestCreateOrderMultipart(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &env)
 	if env.Data.OrderNo != "202610161200000001" {
 		t.Errorf("returned order = %+v", env.Data)
+	}
+}
+
+func TestCreateOrderAllowsMissingProof(t *testing.T) {
+	svc := &stubOrders{}
+	r := ordersRouter(t, svc)
+	body := &strings.Builder{}
+	writer := multipart.NewWriter(body)
+	if err := writer.WriteField("amount", "15"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/user/orders", strings.NewReader(body.String()))
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code != http.StatusOK || svc.createIn.ProofImageURL != nil {
+		t.Fatalf("missing proof status=%d proof=%v body=%s", w.Code, svc.createIn.ProofImageURL, w.Body.String())
+	}
+}
+
+func TestCreateOrderRejectsMalformedMultipart(t *testing.T) {
+	svc := &stubOrders{}
+	r := ordersRouter(t, svc)
+	req := httptest.NewRequest(http.MethodPost, "/api/user/orders", strings.NewReader("malformed multipart body"))
+	req.Header.Set("Content-Type", "multipart/form-data; boundary=missing-end")
+	req.PostForm = url.Values{"amount": {"15"}}
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if w.Code == http.StatusOK || svc.createID != 0 {
+		t.Fatalf("malformed multipart accepted: status=%d created_uid=%d body=%s", w.Code, svc.createID, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "无法解析表单文件") {
+		t.Fatalf("response did not distinguish parse failure: %s", w.Body.String())
 	}
 }
 

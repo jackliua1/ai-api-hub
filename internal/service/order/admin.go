@@ -94,13 +94,14 @@ func (s *AdminService) Reject(ctx context.Context, adminID, orderID int64, reaso
 	return s.adminView(ctx, rejected, &adminID), nil
 }
 
-// List returns the admin order page with join columns (design 5.3).
-func (s *AdminService) List(ctx context.Context, status, q string, page, pageSize int) (contract.Page[contract.AdminOrder], error) {
+// List returns the admin order page with join columns (design 5.3); orderBy
+// is the sort whitelist literal ("" = default id ordering).
+func (s *AdminService) List(ctx context.Context, status, q, orderBy string, page, pageSize int) (contract.Page[contract.AdminOrder], error) {
 	if page < 1 || pageSize < 1 || pageSize > 100 {
 		return contract.Page[contract.AdminOrder]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数非法：page/page_size").WithCause(fmt.Errorf("page %d size %d", page, pageSize))
 	}
-	rows, total, err := s.orders.ListAdmin(ctx, status, q, pageSize, (page-1)*pageSize)
+	rows, total, err := s.orders.ListAdmin(ctx, status, q, orderBy, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return contract.Page[contract.AdminOrder]{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}

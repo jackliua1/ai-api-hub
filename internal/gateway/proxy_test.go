@@ -55,7 +55,7 @@ func TestBufferedForwardsAndParsesUsage(t *testing.T) {
 
 	attempts, report := attemptsRecorder()
 	iter := oneIterator(candidateFor(srv, 1))
-	res, err := testForwarder(t).Buffered(context.Background(), iter, []byte(`{"model":"platform"}`), report)
+	res, err := testForwarder(t).Buffered(context.Background(), iter, []byte(`{"model":"platform","messages":[{"role":"user","content":"hi"}]}`), report)
 	if err != nil {
 		t.Fatalf("Buffered: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestBufferedFailsOverToNextCandidate(t *testing.T) {
 	candidates := []repo.ChannelCandidate{candidateFor(dead, 1), candidateFor(live, 2)}
 	iter := sliceIterator(candidates)
 
-	res, err := testForwarder(t).Buffered(context.Background(), iter, []byte(`{}`), report)
+	res, err := testForwarder(t).Buffered(context.Background(), iter, []byte(`{"model":"platform","messages":[{"role":"user","content":"hi"}]}`), report)
 	if err != nil {
 		t.Fatalf("Buffered: %v", err)
 	}
@@ -112,13 +112,69 @@ func TestBufferedAllChannelsFail(t *testing.T) {
 	candidates := []repo.ChannelCandidate{
 		candidateFor(dead, 1), candidateFor(dead, 2), candidateFor(dead, 3), candidateFor(dead, 4),
 	}
-	_, err := testForwarder(t).Buffered(context.Background(), sliceIterator(candidates), []byte(`{}`), report)
+	_, err := testForwarder(t).Buffered(context.Background(), sliceIterator(candidates), []byte(`{"model":"platform","messages":[{"role":"user","content":"hi"}]}`), report)
 	if err == nil || !strings.Contains(err.Error(), "no upstream channel") {
 		t.Fatalf("err = %v, want ErrNoChannel", err)
 	}
 	// 非流式最多试 3 个渠道 (design 3.2) — the 4th candidate is never tried.
 	if len(*attempts) != 3 {
 		t.Errorf("attempts = %d, want exactly 3 (retry budget)", len(*attempts))
+	}
+}
+
+// fakeRetryLimit is the settings reader stand-in for WithRetryLimit.
+type fakeRetryLimit struct{ n int }
+
+func (f fakeRetryLimit) NonstreamRetries(context.Context) int { return f.n }
+
+// TestBufferedRetryBudgetFromSettings pins the M3 wiring: the non-stream
+// budget comes from the injected settings reader per call, a broken read
+// (<=0) falls back to the design constant, and the budget is resolved once
+// per invocation — both candidates of one call see the same number.
+func TestBufferedRetryBudgetFromSettings(t *testing.T) {
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer dead.Close()
+	body := []byte(`{"model":"platform","messages":[{"role":"user","content":"hi"}]}`)
+
+	// Settings budget 1: a two-candidate call stops after the first channel.
+	attempts, report := attemptsRecorder()
+	fwd := gateway.NewForwarder(gateway.NewProxy(), fakeDecrypt).WithRetryLimit(fakeRetryLimit{n: 1})
+	_, err := fwd.Buffered(context.Background(), sliceIterator([]repo.ChannelCandidate{
+		candidateFor(dead, 1), candidateFor(dead, 2),
+	}), body, report)
+	if err == nil || !strings.Contains(err.Error(), "no upstream channel") {
+		t.Fatalf("err = %v, want ErrNoChannel", err)
+	}
+	if len(*attempts) != 1 {
+		t.Errorf("attempts = %d, want 1 (settings budget 1)", len(*attempts))
+	}
+
+	// Settings budget 4 stretches the window past the constant 3.
+	attempts, report = attemptsRecorder()
+	fwd = gateway.NewForwarder(gateway.NewProxy(), fakeDecrypt).WithRetryLimit(fakeRetryLimit{n: 4})
+	_, err = fwd.Buffered(context.Background(), sliceIterator([]repo.ChannelCandidate{
+		candidateFor(dead, 1), candidateFor(dead, 2), candidateFor(dead, 3), candidateFor(dead, 4),
+	}), body, report)
+	if err == nil {
+		t.Fatal("err = nil, want ErrNoChannel")
+	}
+	if len(*attempts) != 4 {
+		t.Errorf("attempts = %d, want 4 (settings budget 4)", len(*attempts))
+	}
+
+	// A broken read (<=0) keeps the pre-M3 constant: exactly 3 attempts.
+	attempts, report = attemptsRecorder()
+	fwd = gateway.NewForwarder(gateway.NewProxy(), fakeDecrypt).WithRetryLimit(fakeRetryLimit{n: 0})
+	_, err = fwd.Buffered(context.Background(), sliceIterator([]repo.ChannelCandidate{
+		candidateFor(dead, 1), candidateFor(dead, 2), candidateFor(dead, 3), candidateFor(dead, 4),
+	}), body, report)
+	if err == nil {
+		t.Fatal("err = nil, want ErrNoChannel")
+	}
+	if len(*attempts) != 3 {
+		t.Errorf("attempts = %d, want 3 (default budget on broken read)", len(*attempts))
 	}
 }
 
@@ -149,7 +205,7 @@ func TestStreamForwardsChunksAndCapturesUsage(t *testing.T) {
 
 	_, report := attemptsRecorder()
 	w := httptest.NewRecorder()
-	res, err := testForwarder(t).Stream(context.Background(), w, oneIterator(candidateFor(srv, 1)), []byte(`{"stream":true}`), report)
+	res, err := testForwarder(t).Stream(context.Background(), w, oneIterator(candidateFor(srv, 1)), []byte(`{"model":"platform","stream":true,"messages":[{"role":"user","content":"hi"}]}`), report)
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -186,7 +242,7 @@ func TestStreamWithoutUsageCapturesContentForEstimation(t *testing.T) {
 	defer srv.Close()
 
 	w := httptest.NewRecorder()
-	res, err := testForwarder(t).Stream(context.Background(), w, oneIterator(candidateFor(srv, 1)), []byte(`{"stream":true}`), nil)
+	res, err := testForwarder(t).Stream(context.Background(), w, oneIterator(candidateFor(srv, 1)), []byte(`{"model":"platform","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -203,13 +259,14 @@ func TestStreamRespectsClientSuppliedStreamOptions(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		seen.Store(strPtr(string(body)))
-		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\ndata: [DONE]\n\n"))
 	}))
 	defer srv.Close()
 
 	w := httptest.NewRecorder()
 	_, err := testForwarder(t).Stream(context.Background(), w, oneIterator(candidateFor(srv, 1)),
-		[]byte(`{"stream":true,"stream_options":{"include_usage":false}}`), nil)
+		[]byte(`{"model":"platform","stream":true,"messages":[{"role":"user","content":"hi"}],"stream_options":{"include_usage":false}}`), nil)
 	if err != nil {
 		t.Fatalf("Stream: %v", err)
 	}
@@ -238,7 +295,7 @@ func TestStreamTimeoutAborts(t *testing.T) {
 	defer cancel()
 	w := httptest.NewRecorder()
 	start := time.Now()
-	_, err := forwarder.Stream(ctx, w, oneIterator(c), []byte(`{"stream":true}`), nil)
+	_, err := forwarder.Stream(ctx, w, oneIterator(c), []byte(`{"model":"platform","stream":true,"messages":[{"role":"user","content":"hi"}]}`), nil)
 	if err == nil {
 		t.Fatal("stream over the ceiling returned no error")
 	}

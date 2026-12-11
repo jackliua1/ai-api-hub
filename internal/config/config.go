@@ -11,6 +11,11 @@ import (
 // DefaultPort is used when PORT is empty or unset.
 const DefaultPort = "8080"
 
+// minJWTSecretBytes is the floor for JWT_SECRET: HS256 brute-forcing cost
+// scales with key length, and 32 raw bytes matches the guidance for HMAC
+// keys. `openssl rand -hex 32` produces 64 hex chars and passes.
+const minJWTSecretBytes = 32
+
 // Config holds every environment variable the M1 services read.
 type Config struct {
 	DatabaseURL   string
@@ -56,6 +61,12 @@ func Load() (Config, error) {
 	}
 	if len(missing) > 0 {
 		return Config{}, fmt.Errorf("config: missing required environment variables: %s", strings.Join(missing, ", "))
+	}
+
+	// A short JWT secret makes HS256 brute-forceable; fail fast at boot
+	// instead of running with a guessable signing key.
+	if len(strings.TrimSpace(cfg.JWTSecret)) < minJWTSecretBytes {
+		return Config{}, fmt.Errorf("config: JWT_SECRET must be at least %d bytes (e.g. `openssl rand -hex 32`)", minJWTSecretBytes)
 	}
 
 	return cfg, nil

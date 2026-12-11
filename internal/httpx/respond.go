@@ -128,6 +128,44 @@ func OpenAIErrorWithStatus(c *gin.Context, status int, err error) {
 	}})
 }
 
+// MessagesErrorWithStatus renders the Anthropic Messages error envelope using
+// the same safe messages and logging as the other /v1 endpoints.
+func MessagesErrorWithStatus(c *gin.Context, status int, err error) {
+	e := apperr.From(err)
+	if status <= 0 {
+		status = e.HTTPStatus
+	}
+	logError(c, e, err)
+	if c.Writer.Written() {
+		return
+	}
+	if status == http.StatusTooManyRequests && c.Writer.Header().Get(HeaderRetryAfter) == "" {
+		c.Header(HeaderRetryAfter, strconv.Itoa(defaultRetryAfterSeconds))
+	}
+	kind := "api_error"
+	switch status {
+	case http.StatusUnauthorized:
+		kind = "authentication_error"
+	case http.StatusForbidden:
+		kind = "permission_error"
+	case http.StatusNotFound:
+		kind = "not_found_error"
+	case http.StatusRequestEntityTooLarge:
+		kind = "request_too_large"
+	case http.StatusTooManyRequests:
+		kind = "rate_limit_error"
+	default:
+		if status < http.StatusInternalServerError {
+			kind = "invalid_request_error"
+		}
+	}
+	c.JSON(status, gin.H{
+		"type":       "error",
+		"error":      gin.H{"type": kind, "message": e.Message},
+		"request_id": RequestID(c),
+	})
+}
+
 // openAICodeOrNull keeps the envelope's code null when the table defines no
 // OpenAI code for the business code (the contract allows null).
 func openAICodeOrNull(code string) any {

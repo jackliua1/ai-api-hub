@@ -6,14 +6,18 @@ package admin_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"ai-api-hub/internal/contract"
 	adminhandler "ai-api-hub/internal/handler/admin"
 	"ai-api-hub/internal/middleware"
 	"ai-api-hub/internal/repo"
@@ -64,6 +68,7 @@ func newHarness(t *testing.T) harness {
 	router.MountAdmin(adminGroup, adminhandler.AdminDeps{
 		Providers: providers, Channels: channels,
 		Auditor: adminhandler.Auditor{Audit: audit},
+		Alerts:  repo.NewAlertRepository(pool),
 	})
 	return harness{pool: pool, engine: r, audit: audit}
 }
@@ -197,6 +202,112 @@ func TestChannelEnableResetsStatus(t *testing.T) {
 	}
 }
 
+// TestAlertsListEndpoint drives GET /api/admin/alerts end to end through the
+// production mount: the default status=open filter, the page envelope and the
+// 4.13 wire fields (首次/最近 two-column pair, nullable source_id/resolved_at).
+func TestAlertsListEndpoint(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+
+	// Fixtures straight into the table (the scheduler's write path has its
+	// own coverage); created_at runs AGAINST the id order (id 1 = oldest)
+	// so the default id-DESC and the created_at-ASC orderings differ.
+	for _, a := range []struct {
+		id, day int
+		level   string
+		status  string
+	}{
+		{1, 1, "critical", "open"},
+		{2, 3, "warning", "open"},
+		{3, 2, "info", "resolved"},
+	} {
+		created := time.Date(2026, 10, a.day, 12, 0, 0, 0, time.UTC)
+		var resolvedAt *time.Time
+		if a.status == "resolved" {
+			at := created.Add(time.Hour)
+			resolvedAt = &at
+		}
+		if _, err := h.pool.Exec(ctx, `
+			INSERT INTO alerts (level, source_type, source_id, message, status, last_seen_at, created_at, resolved_at)
+			VALUES ($1, 'channel', $2, $3, $4, now(), $5, $6)`,
+			a.level, a.id, fmt.Sprintf("alert-%d", a.id), a.status, created, resolvedAt); err != nil {
+			t.Fatalf("seed alert %d: %v", a.id, err)
+		}
+	}
+
+	type alertItem struct {
+		ID         int64      `json:"id"`
+		Level      string     `json:"level"`
+		SourceType string     `json:"source_type"`
+		SourceID   *int64     `json:"source_id"`
+		Message    string     `json:"message"`
+		Status     string     `json:"status"`
+		LastSeenAt time.Time  `json:"last_seen_at"`
+		CreatedAt  time.Time  `json:"created_at"`
+		ResolvedAt *time.Time `json:"resolved_at"`
+	}
+
+	get := func(query string) (contract.Page[alertItem], int) {
+		t.Helper()
+		w := adminCall(t, h, http.MethodGet, "/api/admin/alerts"+query, "")
+		var response struct {
+			Code int                      `json:"code"`
+			Data contract.Page[alertItem] `json:"data"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatalf("decode alerts response: %v", err)
+		}
+		return response.Data, w.Code
+	}
+
+	// Default: status=open, newest id first, 20/20 paging window.
+	page, status := get("")
+	if status != http.StatusOK {
+		t.Fatalf("default status = %d, want 200", status)
+	}
+	if page.Total != 2 || len(page.Items) != 2 || page.Page != 1 || page.PageSize != 20 {
+		t.Fatalf("page = %+v, want 2 open rows default paging", page)
+	}
+	if page.Items[0].ID != 2 || page.Items[0].Status != "open" || page.Items[0].ResolvedAt != nil {
+		t.Errorf("first open row = %+v, want id 2 with null resolved_at", page.Items[0])
+	}
+	if page.Items[1].ID != 1 {
+		t.Errorf("second open row id = %d, want 1 (id desc)", page.Items[1].ID)
+	}
+
+	// status=all adds the resolved row with its resolved_at populated.
+	page, status = get("?status=all")
+	if status != http.StatusOK || page.Total != 3 {
+		t.Fatalf("status=all = %d total %d, want 3 open+resolved", status, page.Total)
+	}
+	var resolved *alertItem
+	for i := range page.Items {
+		if page.Items[i].Status == "resolved" {
+			resolved = &page.Items[i]
+		}
+	}
+	if resolved == nil || resolved.ResolvedAt == nil {
+		t.Fatalf("resolved row missing resolved_at: %+v", resolved)
+	}
+
+	// Level filter and q fuzzy both compose with the status filter.
+	page, _ = get("?status=all&level=info")
+	if page.Total != 1 || page.Items[0].Level != "info" {
+		t.Errorf("level filter = %+v, want the info row", page.Items)
+	}
+	page, _ = get("?status=all&q=alert-3")
+	if page.Total != 1 || page.Items[0].ID != 3 {
+		t.Errorf("q filter = %+v, want alert-3", page.Items)
+	}
+
+	// Sort whitelist: created_at asc re-orders the open rows (oldest first —
+	// the reverse of the id-desc default above).
+	page, _ = get("?status=open&sort=created_at&order=asc")
+	if len(page.Items) != 2 || page.Items[0].ID != 1 || page.Items[1].ID != 2 {
+		t.Errorf("created_at asc order = ids %d,%d, want 1,2", page.Items[0].ID, page.Items[1].ID)
+	}
+}
+
 func TestAdminRoutesRejectMissingClaims(t *testing.T) {
 	// A guarded group without the claims middleware: AdminOnly refuses the
 	// zero identity with 40100 before any handler runs (the 40301
@@ -224,7 +335,7 @@ func (stubProviders) GetByID(ctx context.Context, id int64) (repo.Provider, erro
 func (stubProviders) ListWithCounts(ctx context.Context) ([]repo.ProviderWithCount, error) {
 	return nil, nil
 }
-func (stubProviders) Update(ctx context.Context, id int64, name, adapter string, website, remark *string, status string) (repo.Provider, error) {
+func (stubProviders) Update(ctx context.Context, id int64, in repo.UpdateProviderInput) (repo.Provider, error) {
 	return repo.Provider{}, nil
 }
 func (stubProviders) Delete(ctx context.Context, id int64) error { return nil }

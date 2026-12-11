@@ -86,17 +86,25 @@ func TestAdminOnlyRejectsMissingClaims(t *testing.T) {
 // guards the admin foundation.
 func TestAuditWrite(t *testing.T) {
 	pool := testdbPool(t)
+	ctx := context.Background()
+	var adminID int64
+	if err := pool.QueryRow(ctx, `
+		INSERT INTO users (username, password_hash, role, status, signup_source)
+		VALUES ('audit-admin', 'test-placeholder', 'admin', 'active', 'seed')
+		RETURNING id`).Scan(&adminID); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
 	audit := repo.NewAuditRepository(pool)
 	detail, _ := json.Marshal(map[string]any{"before": 1, "after": 2})
-	if err := audit.Write(context.Background(), repo.AuditInput{
-		AdminID: 1, Action: "price.update", TargetType: "model_prices", TargetID: 7,
+	if err := audit.Write(ctx, repo.AuditInput{
+		AdminID: adminID, Action: "price.update", TargetType: "model_prices", TargetID: 7,
 		Detail: detail, IP: "127.0.0.1",
 	}); err != nil {
 		t.Fatalf("Write: %v", err)
 	}
 	var action string
-	if err := pool.QueryRow(context.Background(),
-		`SELECT action FROM audit_logs WHERE admin_id = 1 AND target_id = 7`).Scan(&action); err != nil {
+	if err := pool.QueryRow(ctx,
+		`SELECT action FROM audit_logs WHERE admin_id = $1 AND target_id = 7`, adminID).Scan(&action); err != nil {
 		t.Fatalf("read audit row: %v", err)
 	}
 	if action != "price.update" {

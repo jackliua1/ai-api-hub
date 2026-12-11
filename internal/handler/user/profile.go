@@ -20,6 +20,12 @@ type ProfileService interface {
 	Profile(ctx context.Context, userID int64) (repo.User, error)
 }
 
+// ProfileEnricher loads optional indicators for the full profile endpoint only.
+// Login and registration deliberately do not depend on this interface.
+type ProfileEnricher interface {
+	Enrich(ctx context.Context, userID int64, balance float64) contract.ProfileIndicators
+}
+
 // PasswordChanger verifies the old password, rotates the hash and revokes all
 // sessions; *auth.Service is the production implementation.
 type PasswordChanger interface {
@@ -30,7 +36,7 @@ type PasswordChanger interface {
 // shared contract serializer (design 5.6: 登录/注册/资料同一序列化器). A user
 // may only ever read themselves — the id comes from the verified claims, not
 // from the request.
-func Profile(svc ProfileService) gin.HandlerFunc {
+func Profile(svc ProfileService, enrichers ...ProfileEnricher) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		uid, ok := callerID(c)
 		if !ok {
@@ -41,7 +47,15 @@ func Profile(svc ProfileService) gin.HandlerFunc {
 			httpx.Error(c, err)
 			return
 		}
-		httpx.OK(c, contract.UserProfileOf(user))
+		profile := contract.UserProfileOf(user)
+		if len(enrichers) > 0 && enrichers[0] != nil {
+			indicators := enrichers[0].Enrich(c.Request.Context(), user.ID, user.Balance)
+			profile.LowBalance = indicators.LowBalance
+			profile.AvailableTokens = indicators.AvailableTokens
+			profile.Frozen = indicators.Frozen
+			profile.Arrears = indicators.Arrears
+		}
+		httpx.OK(c, profile)
 	}
 }
 

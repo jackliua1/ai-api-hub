@@ -62,13 +62,14 @@ func (s *InvitesService) Create(ctx context.Context, adminID int64, count, maxUs
 	return codes, nil
 }
 
-// List returns the invite page.
-func (s *InvitesService) List(ctx context.Context, page, pageSize int) (contract.Page[contract.Invite], error) {
+// List returns the invite page; orderBy is the sort whitelist literal
+// ("" = default id ordering).
+func (s *InvitesService) List(ctx context.Context, orderBy string, page, pageSize int) (contract.Page[contract.Invite], error) {
 	if page < 1 || pageSize < 1 || pageSize > 100 {
 		return contract.Page[contract.Invite]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数非法：page/page_size")
 	}
-	rows, total, err := s.repo.List(ctx, pageSize, (page-1)*pageSize)
+	rows, total, err := s.repo.List(ctx, orderBy, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return contract.Page[contract.Invite]{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}

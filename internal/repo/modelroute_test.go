@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/repo"
 )
 
@@ -174,4 +175,48 @@ func TestRouteCarriesExtraHeadersAndNullableRPM(t *testing.T) {
 	if c.RateLimitRPM == nil || *c.RateLimitRPM != 600 {
 		t.Errorf("rate_limit_rpm = %v, want 600", c.RateLimitRPM)
 	}
+}
+
+func TestRouteResolvesChannelProtocol(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	providerID := seedProvider(t, pool)
+	inheritedID := seedChannel(t, pool, providerID)
+	overrideID := seedChannel(t, pool, providerID)
+	seedModel(t, pool, "protocol-model", 2, 4)
+	seedMapping(t, pool, inheritedID, "protocol-model", "upstream-inherited", 1, 2, 10, 100, true)
+	seedMapping(t, pool, overrideID, "protocol-model", "upstream-override", 1, 2, 20, 100, true)
+	if _, err := pool.Exec(ctx, `UPDATE channels SET protocol = $2 WHERE id = $1`, overrideID, protocol.Responses); err != nil {
+		t.Fatalf("set channel override: %v", err)
+	}
+
+	routes := repo.NewModelRouteRepository(pool)
+	assertProtocols := func(inherited, override string) {
+		t.Helper()
+		plan, err := routes.Route(ctx, "protocol-model")
+		if err != nil {
+			t.Fatalf("Route: %v", err)
+		}
+		if len(plan.Candidates) != 2 {
+			t.Fatalf("candidates = %d, want 2", len(plan.Candidates))
+		}
+		for i, want := range []string{inherited, override} {
+			if got := plan.Candidates[i].Protocol; got != want {
+				t.Errorf("candidate %d protocol = %q, want %q", i, got, want)
+			}
+			if got := plan.Candidates[i].Adapter; got != "openaicompat" {
+				t.Errorf("candidate %d adapter = %q, want openaicompat", i, got)
+			}
+		}
+	}
+
+	assertProtocols(protocol.ChatCompletions, protocol.Responses)
+	if _, err := pool.Exec(ctx, `UPDATE providers SET protocol = $2 WHERE id = $1`, providerID, protocol.AnthropicMessages); err != nil {
+		t.Fatalf("change provider default: %v", err)
+	}
+	assertProtocols(protocol.AnthropicMessages, protocol.Responses)
+	if _, err := pool.Exec(ctx, `UPDATE channels SET protocol = '' WHERE id = $1`, overrideID); err != nil {
+		t.Fatalf("clear channel override: %v", err)
+	}
+	assertProtocols(protocol.AnthropicMessages, protocol.AnthropicMessages)
 }

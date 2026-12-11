@@ -13,6 +13,7 @@ import (
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/httpx"
 	"ai-api-hub/internal/middleware"
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/repo"
 	"ai-api-hub/internal/service/admin"
 )
@@ -32,6 +33,7 @@ type ChannelService interface {
 type channelRequest struct {
 	Name         string            `json:"name"`
 	ProviderID   int64             `json:"provider_id"`
+	Protocol     *string           `json:"protocol"`
 	BaseURL      string            `json:"base_url"`
 	APIKey       string            `json:"api_key"`
 	Weight       int               `json:"weight"`
@@ -43,8 +45,12 @@ type channelRequest struct {
 }
 
 func (r channelRequest) input() admin.ChannelInput {
+	wireProtocol := ""
+	if r.Protocol != nil {
+		wireProtocol = *r.Protocol
+	}
 	return admin.ChannelInput{
-		Name: r.Name, ProviderID: r.ProviderID, BaseURL: r.BaseURL,
+		Name: r.Name, ProviderID: r.ProviderID, Protocol: wireProtocol, BaseURL: r.BaseURL,
 		APIKey: r.APIKey, Weight: r.Weight, Priority: r.Priority,
 		TimeoutMs: r.TimeoutMs, RateLimitRPM: r.RateLimitRPM,
 		ExtraHeaders: r.ExtraHeaders, Status: defaultStatus(r.Status, repo.ChannelStatusEnabled),
@@ -112,6 +118,14 @@ func UpdateChannel(svc ChannelService, audit Auditor) gin.HandlerFunc {
 		if !ok {
 			return
 		}
+		if req.Protocol == nil {
+			current, err := svc.GetByID(c.Request.Context(), id)
+			if err != nil {
+				httpx.Error(c, mapChannelErr(err))
+				return
+			}
+			req.Protocol = &current.Protocol
+		}
 		adminID, _ := middleware.AdminID(c)
 		updated, err := svc.Update(c.Request.Context(), adminID, id, req.input())
 		if err != nil {
@@ -161,7 +175,7 @@ func EnableChannel(svc ChannelService, audit Auditor) gin.HandlerFunc {
 // api_key_encrypted — the admin UI edits the key, it never reads it back.
 func channelBody(ch repo.Channel) gin.H {
 	return gin.H{
-		"id": ch.ID, "name": ch.Name, "provider_id": ch.ProviderID,
+		"id": ch.ID, "name": ch.Name, "provider_id": ch.ProviderID, "protocol": ch.Protocol,
 		"base_url": ch.BaseURL, "weight": ch.Weight, "priority": ch.Priority,
 		"timeout_ms": ch.TimeoutMs, "rate_limit_rpm": ch.RateLimitRPM,
 		"extra_headers": ch.ExtraHeaders, "status": ch.Status,
@@ -195,6 +209,11 @@ func decodeChannel(c *gin.Context) (channelRequest, bool) {
 	if req.Name == "" || req.BaseURL == "" {
 		httpx.Error(c, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数缺失：name/base_url").WithCause(errors.New("name and base_url are required")))
+		return channelRequest{}, false
+	}
+	if req.Protocol != nil && *req.Protocol != "" && !protocol.Valid(*req.Protocol) {
+		httpx.Error(c, apperr.New(apperr.CodeMissingParam).
+			WithMessage("参数非法：protocol").WithCause(errors.New("unsupported channel protocol")))
 		return channelRequest{}, false
 	}
 	return req, true

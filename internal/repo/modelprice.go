@@ -31,16 +31,26 @@ func NewModelPriceRepository(pool *pgxpool.Pool) *ModelPriceRepository {
 	return &ModelPriceRepository{pool: pool}
 }
 
+// ListAll returns all models, including off-sale models, for administration.
+func (r *ModelPriceRepository) ListAll(ctx context.Context) ([]ModelPrice, error) {
+	return r.list(ctx, false)
+}
+
 // ListOnSale returns every status='on' model ordered by name — the /v1/models
-// and price-table read.
+// and public price-table read.
 func (r *ModelPriceRepository) ListOnSale(ctx context.Context) ([]ModelPrice, error) {
-	rows, err := r.pool.Query(ctx, `
-		SELECT model_name, input_sale, output_sale, description, status, updated_at
-		FROM model_prices
-		WHERE status = 'on'
-		ORDER BY model_name`)
+	return r.list(ctx, true)
+}
+
+func (r *ModelPriceRepository) list(ctx context.Context, onSaleOnly bool) ([]ModelPrice, error) {
+	query := `SELECT model_name, input_sale, output_sale, description, status, updated_at
+		FROM model_prices`
+	if onSaleOnly {
+		query += ` WHERE status = 'on'`
+	}
+	rows, err := r.pool.Query(ctx, query+` ORDER BY model_name`)
 	if err != nil {
-		return nil, fmt.Errorf("repo: list on-sale models: %w", err)
+		return nil, fmt.Errorf("repo: list model prices: %w", err)
 	}
 	defer rows.Close()
 

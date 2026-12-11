@@ -12,7 +12,7 @@ import (
 )
 
 // channelColumns is the exact projection of scanChannel; keep in sync.
-const channelColumns = `id, name, provider_id, base_url, api_key_encrypted,
+const channelColumns = `id, name, provider_id, protocol, base_url, api_key_encrypted,
 	weight, priority, timeout_ms, rate_limit_rpm, extra_headers, status,
 	created_at, updated_at`
 
@@ -26,6 +26,7 @@ type Channel struct {
 	ID              int64
 	Name            string
 	ProviderID      int64
+	Protocol        string // empty inherits the provider's default
 	BaseURL         string
 	APIKeyEncrypted string
 	Weight          int
@@ -44,6 +45,7 @@ type Channel struct {
 type CreateChannelInput struct {
 	Name            string
 	ProviderID      int64
+	Protocol        string // empty inherits the provider's default
 	BaseURL         string
 	APIKeyEncrypted string
 	Weight          int
@@ -66,11 +68,11 @@ func NewChannelRepository(pool *pgxpool.Pool) *ChannelRepository {
 // Create inserts one channel and returns it with its column defaults.
 func (r *ChannelRepository) Create(ctx context.Context, in CreateChannelInput) (Channel, error) {
 	c, err := scanChannel(r.pool.QueryRow(ctx, `
-		INSERT INTO channels (name, provider_id, base_url, api_key_encrypted,
+		INSERT INTO channels (name, provider_id, protocol, base_url, api_key_encrypted,
 		                      weight, priority, timeout_ms, rate_limit_rpm, extra_headers)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		RETURNING `+channelColumns,
-		in.Name, in.ProviderID, in.BaseURL, in.APIKeyEncrypted,
+		in.Name, in.ProviderID, in.Protocol, in.BaseURL, in.APIKeyEncrypted,
 		in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders))
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -110,6 +112,22 @@ func (r *ChannelRepository) AdapterFor(ctx context.Context, channelID int64) (st
 	return adapter, nil
 }
 
+// ProtocolFor returns the channel override or its provider's default protocol.
+func (r *ChannelRepository) ProtocolFor(ctx context.Context, channelID int64) (string, error) {
+	var protocol string
+	err := r.pool.QueryRow(ctx, `
+		SELECT COALESCE(NULLIF(ch.protocol, ''), p.protocol)
+		FROM channels ch JOIN providers p ON p.id = ch.provider_id
+		WHERE ch.id = $1`, channelID).Scan(&protocol)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("repo: protocol for channel %d: %w", channelID, ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("repo: protocol lookup: %w", err)
+	}
+	return protocol, nil
+}
+
 // ListByProvider returns the channels of one provider, oldest first.
 func (r *ChannelRepository) ListByProvider(ctx context.Context, providerID int64) ([]Channel, error) {
 	return r.listWhere(ctx, `WHERE provider_id = $1`, providerID)
@@ -119,6 +137,14 @@ func (r *ChannelRepository) ListByProvider(ctx context.Context, providerID int64
 // pagination in M2; health aggregates arrive with the M3 admin pages.
 func (r *ChannelRepository) List(ctx context.Context) ([]Channel, error) {
 	return r.listWhere(ctx, ``)
+}
+
+// ListEnabled returns the routing-eligible channels (status='enabled'); the
+// upstream balance tick walks them (design 3.8). Provider status is
+// deliberately not filtered here: a paused provider's channels are accounts
+// the platform still pays for, so their balances stay worth watching.
+func (r *ChannelRepository) ListEnabled(ctx context.Context) ([]Channel, error) {
+	return r.listWhere(ctx, `WHERE status = 'enabled'`)
 }
 
 // UpdateStatus moves a channel between enabled / disabled / auto_disabled.
@@ -140,6 +166,7 @@ func (r *ChannelRepository) UpdateStatus(ctx context.Context, id int64, status s
 // caller supplied a new plaintext key).
 type UpdateChannelInput struct {
 	Name            string
+	Protocol        string
 	BaseURL         string
 	APIKeyEncrypted string
 	Weight          int
@@ -160,18 +187,18 @@ func (r *ChannelRepository) Update(ctx context.Context, id int64, in UpdateChann
 		c, err = scanChannel(r.pool.QueryRow(ctx, `
 			UPDATE channels SET name = $2, base_url = $3, api_key_encrypted = $4,
 			       weight = $5, priority = $6, timeout_ms = $7, rate_limit_rpm = $8,
-			       extra_headers = $9, status = $10, updated_at = now()
+			       extra_headers = $9, status = $10, protocol = $11, updated_at = now()
 			WHERE id = $1
 			RETURNING `+channelColumns, id, in.Name, in.BaseURL, in.APIKeyEncrypted,
-			in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders, in.Status))
+			in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders, in.Status, in.Protocol))
 	} else {
 		c, err = scanChannel(r.pool.QueryRow(ctx, `
 			UPDATE channels SET name = $2, base_url = $3,
 			       weight = $4, priority = $5, timeout_ms = $6, rate_limit_rpm = $7,
-			       extra_headers = $8, status = $9, updated_at = now()
+			       extra_headers = $8, status = $9, protocol = $10, updated_at = now()
 			WHERE id = $1
 			RETURNING `+channelColumns, id, in.Name, in.BaseURL,
-			in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders, in.Status))
+			in.Weight, in.Priority, in.TimeoutMs, in.RateLimitRPM, in.ExtraHeaders, in.Status, in.Protocol))
 	}
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -223,7 +250,7 @@ func (r *ChannelRepository) listWhere(ctx context.Context, cond string, args ...
 func scanChannel(row pgx.Row) (Channel, error) {
 	var c Channel
 	if err := row.Scan(
-		&c.ID, &c.Name, &c.ProviderID, &c.BaseURL, &c.APIKeyEncrypted,
+		&c.ID, &c.Name, &c.ProviderID, &c.Protocol, &c.BaseURL, &c.APIKeyEncrypted,
 		&c.Weight, &c.Priority, &c.TimeoutMs, &c.RateLimitRPM, &c.ExtraHeaders,
 		&c.Status, &c.CreatedAt, &c.UpdatedAt,
 	); err != nil {

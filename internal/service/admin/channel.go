@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"ai-api-hub/internal/apperr"
+	"ai-api-hub/internal/protocol"
 	"ai-api-hub/internal/repo"
 )
 
@@ -30,6 +31,7 @@ type SealKey func(plaintext string) (string, error)
 type ChannelInput struct {
 	Name         string
 	ProviderID   int64
+	Protocol     string // empty inherits the provider's default
 	BaseURL      string
 	APIKey       string // plaintext; empty on update = keep the stored key
 	Weight       int
@@ -74,6 +76,9 @@ func NewChannelService(channels *repo.ChannelRepository, providers *repo.Provide
 
 // Create seals the plaintext key and inserts the channel.
 func (s *ChannelService) Create(ctx context.Context, adminID int64, in ChannelInput) (repo.Channel, error) {
+	if err := validateChannelProtocol(in.Protocol); err != nil {
+		return repo.Channel{}, err
+	}
 	if strings.TrimSpace(in.APIKey) == "" {
 		return repo.Channel{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数缺失：api_key").WithCause(errors.New("api_key is required"))
@@ -95,6 +100,7 @@ func (s *ChannelService) Create(ctx context.Context, adminID int64, in ChannelIn
 	created, err := s.channels.Create(ctx, repo.CreateChannelInput{
 		Name:            in.Name,
 		ProviderID:      in.ProviderID,
+		Protocol:        in.Protocol,
 		BaseURL:         in.BaseURL,
 		APIKeyEncrypted: sealed,
 		Weight:          in.Weight,
@@ -106,13 +112,16 @@ func (s *ChannelService) Create(ctx context.Context, adminID int64, in ChannelIn
 	if err != nil {
 		return repo.Channel{}, err
 	}
-	s.trail(ctx, adminID, "channel.create", created.ID, map[string]any{"name": created.Name, "provider_id": created.ProviderID})
+	s.trail(ctx, adminID, "channel.create", created.ID, map[string]any{"name": created.Name, "provider_id": created.ProviderID, "protocol": created.Protocol})
 	return created, nil
 }
 
 // Update rewrites the editable columns; an empty APIKey keeps the stored
 // ciphertext (design 5.3: update without key rotation).
 func (s *ChannelService) Update(ctx context.Context, adminID, channelID int64, in ChannelInput) (repo.Channel, error) {
+	if err := validateChannelProtocol(in.Protocol); err != nil {
+		return repo.Channel{}, err
+	}
 	sealed := ""
 	if strings.TrimSpace(in.APIKey) != "" {
 		var err error
@@ -123,6 +132,7 @@ func (s *ChannelService) Update(ctx context.Context, adminID, channelID int64, i
 	in = in.normalize()
 	updated, err := s.channels.Update(ctx, channelID, repo.UpdateChannelInput{
 		Name:            in.Name,
+		Protocol:        in.Protocol,
 		BaseURL:         in.BaseURL,
 		APIKeyEncrypted: sealed,
 		Weight:          in.Weight,
@@ -135,7 +145,7 @@ func (s *ChannelService) Update(ctx context.Context, adminID, channelID int64, i
 	if err != nil {
 		return repo.Channel{}, err
 	}
-	s.trail(ctx, adminID, "channel.update", channelID, map[string]any{"name": updated.Name, "status": updated.Status, "key_rotated": sealed != ""})
+	s.trail(ctx, adminID, "channel.update", channelID, map[string]any{"name": updated.Name, "status": updated.Status, "protocol": updated.Protocol, "key_rotated": sealed != ""})
 	return updated, nil
 }
 
@@ -173,6 +183,14 @@ func (s *ChannelService) List(ctx context.Context) ([]repo.Channel, error) {
 // GetByID reads one channel.
 func (s *ChannelService) GetByID(ctx context.Context, id int64) (repo.Channel, error) {
 	return s.channels.GetByID(ctx, id)
+}
+
+func validateChannelProtocol(p string) error {
+	if p != "" && !protocol.Valid(p) {
+		return apperr.New(apperr.CodeMissingParam).
+			WithMessage("参数非法：protocol").WithCause(errors.New("unsupported channel protocol"))
+	}
+	return nil
 }
 
 // trail writes the audit row; a failed trail never fails the operation

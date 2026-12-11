@@ -147,13 +147,14 @@ func (s *Settlements) Waive(ctx context.Context, adminID, usageLogID int64, reas
 }
 
 // List returns the settlement page (design 5.3) as repo rows — the handler
-// serializes through contract.SettlementRow.
-func (s *Settlements) List(ctx context.Context, status string, page, pageSize int) (contract.Page[repo.SettlementRow], error) {
+// serializes through contract.SettlementRow. orderBy is the sort whitelist
+// literal ("" = default id ordering).
+func (s *Settlements) List(ctx context.Context, status, orderBy string, page, pageSize int) (contract.Page[repo.SettlementRow], error) {
 	if page < 1 || pageSize < 1 || pageSize > 100 {
 		return contract.Page[repo.SettlementRow]{}, apperr.New(apperr.CodeMissingParam).
 			WithMessage("参数非法：page/page_size")
 	}
-	rows, total, err := s.repo.List(ctx, status, pageSize, (page-1)*pageSize)
+	rows, total, err := s.repo.List(ctx, status, orderBy, pageSize, (page-1)*pageSize)
 	if err != nil {
 		return contract.Page[repo.SettlementRow]{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}

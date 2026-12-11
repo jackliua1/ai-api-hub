@@ -25,6 +25,8 @@ type AdminDeps struct {
 	Channels    ChannelService
 	Pricing     *Pricing
 	AdminOrders OrderAdminService
+	OrderProofs OrderProofReader
+	UploadRoot  string
 	Settlements SettlementService
 	Users       UsersAdminService
 	AdminKeys   *apikey.Service
@@ -33,9 +35,10 @@ type AdminDeps struct {
 	Settings    *adminsvc.SettingsService
 	Auditor     Auditor
 
-	// Read-only query repositories (audit/requests/stats).
+	// Read-only query repositories (audit/requests/alerts/stats).
 	AuditQuery    *repo.AuditQueryRepository
 	RequestSearch *repo.RequestSearchRepository
+	Alerts        *repo.AlertRepository
 	Stats         StatsReader
 	ChannelTest   *adminsvc.ChannelTester
 	Panel         handleruser.PanelRepo

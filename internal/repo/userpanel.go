@@ -37,18 +37,24 @@ func (r *UserPanelRepository) UserUsage(ctx context.Context, userID int64, group
 	}
 
 	args := []any{userID}
-	where := fmt.Sprintf(" WHERE u.user_id = $1") + rangeClause(range_, &args)
+	where := fmt.Sprintf(" WHERE u.user_id = $1") + rangeClause("u.created_at", range_, &args)
 
+	keyColumns := ""
+	groupBy := "GROUP BY dim"
+	if group == "key" {
+		keyColumns = "k.name, k.key_prefix,"
+		groupBy = "GROUP BY dim, k.name, k.key_prefix"
+	}
 	query := `
 		SELECT ` + groupExpr + ` AS dim,
+		       ` + keyColumns + `
 		       count(*),
 		       count(*) FILTER (WHERE u.status = 'error'),
 		       COALESCE(SUM(u.prompt_tokens), 0),
 		       COALESCE(SUM(u.completion_tokens), 0),
-		       COALESCE(SUM(u.cost), 0),
-		       0, 0
+		       COALESCE(SUM(u.cost), 0)
 		FROM usage_logs u` + join + where + `
-		GROUP BY dim
+		` + groupBy + `
 		ORDER BY dim DESC
 		LIMIT 200`
 
@@ -62,11 +68,19 @@ func (r *UserPanelRepository) UserUsage(ctx context.Context, userID int64, group
 	for rows.Next() {
 		var row StatsRow
 		var dim any
-		if err := rows.Scan(&dim, &row.Calls, &row.FailedCalls, &row.PromptTokens,
-			&row.CompletionTokens, &row.Cost, &row.UpstreamCost, &row.Profit); err != nil {
+		var keyName, keyPrefix *string
+		if group == "key" {
+			if err := rows.Scan(&dim, &keyName, &keyPrefix, &row.Calls, &row.FailedCalls,
+				&row.PromptTokens, &row.CompletionTokens, &row.Cost); err != nil {
+				return nil, fmt.Errorf("repo: scan user usage: %w", err)
+			}
+			row.KeyName, row.KeyPrefix = keyName, keyPrefix
+		} else if err := rows.Scan(&dim, &row.Calls, &row.FailedCalls, &row.PromptTokens,
+			&row.CompletionTokens, &row.Cost); err != nil {
 			return nil, fmt.Errorf("repo: scan user usage: %w", err)
 		}
 		assignDimension(&row, groupOrModel(group), dim)
+
 		out = append(out, row)
 	}
 	return out, rows.Err()
@@ -102,7 +116,7 @@ func (r *UserPanelRepository) UserTransactions(ctx context.Context, userID int64
 		where += fmt.Sprintf(" AND t.type = $%d", len(args)+1)
 		args = append(args, typeFilter)
 	}
-	where += rangeClause(range_, &args)
+	where += rangeClause("t.created_at", range_, &args)
 
 	var total int
 	if err := r.pool.QueryRow(ctx,
@@ -147,9 +161,11 @@ type UserRequestRow struct {
 	PromptTokens     int
 	CompletionTokens int
 	PriceMultiplier  float64
+	RuleLabel        *string
 	Cost             float64
 	Status           string
 	Settlement       *string
+	RetryCount       int
 	APIKeyID         *int64
 	KeyPrefix        *string
 	KeyName          *string
@@ -172,7 +188,7 @@ func (r *UserPanelRepository) UserRequests(ctx context.Context, userID int64, ap
 		where += fmt.Sprintf(" AND u.status = $%d", len(args)+1)
 		args = append(args, status)
 	}
-	where += rangeClause(range_, &args)
+	where += rangeClause("u.created_at", range_, &args)
 
 	var total int
 	if err := r.pool.QueryRow(ctx,
@@ -185,7 +201,8 @@ func (r *UserPanelRepository) UserRequests(ctx context.Context, userID int64, ap
 		       to_char(u.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'),
 		       u.model, u.prompt_tokens, u.completion_tokens,
 		       u.price_multiplier, u.cost, u.status, u.settlement,
-		       u.api_key_id, k.key_prefix, k.name, u.latency_ms
+		       CASE WHEN jsonb_typeof(u.attempts) = 'array' THEN jsonb_array_length(u.attempts) ELSE 0 END,
+		       u.price_snapshot->>'rule_label', u.api_key_id, k.key_prefix, k.name, u.latency_ms
 		FROM usage_logs u
 		LEFT JOIN api_keys k ON k.id = u.api_key_id` +
 		where + fmt.Sprintf(" ORDER BY u.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
@@ -202,7 +219,8 @@ func (r *UserPanelRepository) UserRequests(ctx context.Context, userID int64, ap
 		var row UserRequestRow
 		if err := rows.Scan(&row.RequestID, &row.CreatedAt, &row.Model, &row.PromptTokens,
 			&row.CompletionTokens, &row.PriceMultiplier, &row.Cost, &row.Status,
-			&row.Settlement, &row.APIKeyID, &row.KeyPrefix, &row.KeyName, &row.LatencyMs); err != nil {
+			&row.Settlement, &row.RetryCount, &row.RuleLabel, &row.APIKeyID,
+			&row.KeyPrefix, &row.KeyName, &row.LatencyMs); err != nil {
 			return nil, 0, fmt.Errorf("repo: scan user request: %w", err)
 		}
 		out = append(out, row)

@@ -178,6 +178,12 @@ func paging(c *gin.Context) (page, pageSize int, err error) {
 			return 0, 0, invalidParam("page_size", raw, err)
 		}
 	}
+	if page < 1 {
+		return 0, 0, invalidParam("page", strconv.Itoa(page), fmt.Errorf("must be at least 1"))
+	}
+	if pageSize < 1 || pageSize > 100 {
+		return 0, 0, invalidParam("page_size", strconv.Itoa(pageSize), fmt.Errorf("must be between 1 and 100"))
+	}
 	return page, pageSize, nil
 }
 

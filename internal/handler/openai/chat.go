@@ -1,6 +1,5 @@
-// Package openai holds the /v1 OpenAI-compatible handlers (design section
-// 5.1, envelope 域一). They are thin adapters: read the bearer key, cap the
-// body, and hand everything to the gateway pipeline, which owns the response.
+// Package openai holds the /v1 protocol handlers. They cap the body, read the
+// platform API key, and hand the request to the common gateway pipeline.
 package openai
 
 import (
@@ -13,11 +12,9 @@ import (
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/gateway"
 	"ai-api-hub/internal/httpx"
+	"ai-api-hub/internal/protocol"
 )
 
-// bearerKey extracts the "Authorization: Bearer <key>" credential, case
-// tolerant like middleware.bearerToken; anything else is empty and the
-// authentication stage answers 401.
 func bearerKey(header string) string {
 	scheme, token, found := strings.Cut(strings.TrimSpace(header), " ")
 	if !found || !strings.EqualFold(scheme, "Bearer") {
@@ -26,32 +23,49 @@ func bearerKey(header string) string {
 	return strings.TrimSpace(token)
 }
 
-// ChatCompletion wires POST /v1/chat/completions to the gateway pipeline.
-// The pipeline writes the response itself (streams go out live); the error
-// writer routes every business failure through the single OpenAI exit.
 func ChatCompletion(svc *gateway.Service) gin.HandlerFunc {
+	return completion(svc, protocol.ChatCompletions)
+}
+
+func Messages(svc *gateway.Service) gin.HandlerFunc {
+	return completion(svc, protocol.AnthropicMessages)
+}
+
+func Responses(svc *gateway.Service) gin.HandlerFunc {
+	return completion(svc, protocol.Responses)
+}
+
+func completion(svc *gateway.Service, wireProtocol string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		writeError := func(status int, err error) {
+			if wireProtocol == protocol.AnthropicMessages {
+				httpx.MessagesErrorWithStatus(c, status, err)
+				return
+			}
+			httpx.OpenAIErrorWithStatus(c, status, err)
+		}
 		body, err := io.ReadAll(io.LimitReader(c.Request.Body, gateway.MaxBodyBytes+1))
 		if err != nil {
-			httpx.OpenAIError(c, apperr.New(apperr.CodeMissingParam).
-				WithOpenAICode("invalid_request").
-				WithCause(err))
+			e := apperr.New(apperr.CodeMissingParam).WithOpenAICode("invalid_request").WithCause(err)
+			writeError(e.HTTPStatus, e)
 			return
 		}
 		if len(body) > gateway.MaxBodyBytes {
-			httpx.OpenAIError(c, apperr.New(apperr.CodeMissingParam).
-				WithOpenAICode("invalid_request").
-				WithMessage("请求体过大").
-				WithCause(errors.New("body exceeds the 10 MiB cap")))
+			e := apperr.New(apperr.CodeMissingParam).
+				WithOpenAICode("invalid_request").WithMessage("请求体过大").
+				WithCause(errors.New("body exceeds the 10 MiB cap"))
+			writeError(e.HTTPStatus, e)
 			return
 		}
-		svc.ChatCompletion(c.Request.Context(), c.Writer,
-			func(status int, err error) { httpx.OpenAIErrorWithStatus(c, status, err) },
-			gateway.Inbound{
-				BearerKey: bearerKey(c.GetHeader("Authorization")),
-				ClientIP:  c.ClientIP(),
-				RequestID: httpx.RequestID(c),
-				Body:      body,
-			})
+		key := bearerKey(c.GetHeader("Authorization"))
+		// Anthropic SDKs send the platform key as X-Api-Key. When both headers
+		// are present, Authorization has a single, predictable precedence.
+		if wireProtocol == protocol.AnthropicMessages && c.GetHeader("Authorization") == "" {
+			key = strings.TrimSpace(c.GetHeader("X-Api-Key"))
+		}
+		svc.ChatCompletion(c.Request.Context(), c.Writer, writeError, gateway.Inbound{
+			BearerKey: key, ClientIP: c.ClientIP(), RequestID: httpx.RequestID(c),
+			Protocol: wireProtocol, Body: body,
+		})
 	}
 }

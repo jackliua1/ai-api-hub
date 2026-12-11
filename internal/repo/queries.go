@@ -38,8 +38,9 @@ func NewAuditQueryRepository(pool *pgxpool.Pool) *AuditQueryRepository {
 }
 
 // Search filters audit rows: admin (id), action prefix, q (target fuzzy via
-// action/detail text), and a 7d|30d range.
-func (r *AuditQueryRepository) Search(ctx context.Context, adminID int64, action, q, range_ string, limit, offset int) ([]AuditRow, int, error) {
+// action/detail text), and a 7d|30d range. orderBy is the sort whitelist
+// literal ("" = default id ordering).
+func (r *AuditQueryRepository) Search(ctx context.Context, adminID int64, action, q, range_, orderBy string, limit, offset int) ([]AuditRow, int, error) {
 	where := " WHERE 1=1"
 	args := []any{}
 	if adminID > 0 {
@@ -72,7 +73,7 @@ func (r *AuditQueryRepository) Search(ctx context.Context, adminID int64, action
 		       COALESCE(a.detail, 'null'::jsonb), a.ip, a.created_at
 		FROM audit_logs a
 		JOIN users u ON u.id = a.admin_id` +
-		where + fmt.Sprintf(" ORDER BY a.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+		where + adminOrderClause(orderBy, "a.id DESC") + fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := r.pool.Query(ctx, query, args...)
@@ -138,7 +139,8 @@ func NewRequestSearchRepository(pool *pgxpool.Pool) *RequestSearchRepository {
 
 // Search filters per design 5.3: q (request_id/key_prefix/username 模糊),
 // request_id exact, user/api_key/model/provider/channel exact, status
-// ok|error, settlement (failed 等), and a 7d|30d range.
+// ok|error, settlement (failed 等), and a 7d|30d range. f.OrderBy is the sort
+// whitelist literal ("" = default id ordering).
 func (r *RequestSearchRepository) Search(ctx context.Context, f RequestFilter, limit, offset int) ([]RequestSearchRow, int, error) {
 	where := " WHERE 1=1"
 	args := []any{}
@@ -190,9 +192,12 @@ func (r *RequestSearchRepository) Search(ctx context.Context, f RequestFilter, l
 		where += " AND u.created_at >= now() - interval '30 days'"
 	}
 
+	const from = ` FROM usage_logs u
+		JOIN users u2 ON u2.id = u.user_id
+		LEFT JOIN api_keys k ON k.id = u.api_key_id`
 	var total int
 	if err := r.pool.QueryRow(ctx,
-		`SELECT count(*) FROM usage_logs u`+where, args...).Scan(&total); err != nil {
+		`SELECT count(*)`+from+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("repo: count requests: %w", err)
 	}
 
@@ -204,13 +209,10 @@ func (r *RequestSearchRepository) Search(ctx context.Context, f RequestFilter, l
 		       COALESCE(u.price_snapshot, 'null'::jsonb), u.stream,
 		       u.prompt_tokens, u.completion_tokens, u.usage_source,
 		       u.cost, u.upstream_cost, u.profit, u.price_multiplier,
-		       u.settlement, u.status, u.error_msg, u.latency_ms
-		FROM usage_logs u
-		JOIN users u2 ON u2.id = u.user_id
-		LEFT JOIN api_keys k ON k.id = u.api_key_id
+		       u.settlement, u.status, u.error_msg, u.latency_ms` + from + `
 		LEFT JOIN providers p ON p.id = u.provider_id
 		LEFT JOIN channels ch ON ch.id = u.channel_id` +
-		where + fmt.Sprintf(" ORDER BY u.id DESC LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
+		where + adminOrderClause(f.OrderBy, "u.id DESC") + fmt.Sprintf(" LIMIT $%d OFFSET $%d", len(args)+1, len(args)+2)
 	args = append(args, limit, offset)
 
 	rows, err := r.pool.Query(ctx, query, args...)
@@ -250,6 +252,9 @@ type RequestFilter struct {
 	Status     string
 	Settlement string
 	Range      string
+	// OrderBy is the sort whitelist literal built by the admin handler ("" =
+	// default id ordering); never raw user text.
+	OrderBy string
 }
 
 // compile anchors: pgx stays for the error mapping when readers evolve.

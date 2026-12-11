@@ -180,6 +180,14 @@ func (f *fakeFailures) count(username string) int64 {
 	return f.counts[username]
 }
 
+// hardReset clears every counter outside the Reset contract (used to restart
+// a lockout scenario mid-test without touching the resets bookkeeping).
+func (f *fakeFailures) hardReset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.counts = map[string]int64{}
+}
+
 // --- helpers ---------------------------------------------------------------
 
 func newService(store auth.UserStore, failures auth.FailureStore, mode auth.RegisterModeProvider) *auth.Service {
@@ -610,6 +618,53 @@ func TestVerifyPasswordLockedStoreErrorIsInternal(t *testing.T) {
 
 	_, err := svc.VerifyPassword(context.Background(), "alice", "pw")
 	wantCode(t, err, apperr.CodeInternal)
+}
+
+// TestVerifyPasswordDynamicFailThreshold covers the M3 settings wiring: a
+// Config.FailThresholdFn is consulted per attempt so an administrator's
+// threshold change lands without a restart, and a broken read (<=0) falls
+// back to the design default instead of disabling or perpetually tightening
+// the lockout.
+func TestVerifyPasswordDynamicFailThreshold(t *testing.T) {
+	store, failures := newFakeStore(), newFakeFailures()
+	user := activeUser(t, repo.StatusActive)
+	store.users[user.Username] = user
+
+	threshold := 2
+	reads := 0
+	svc := auth.New(store, failures, openMode(), &auth.Config{
+		FailThresholdFn: func(context.Context) int {
+			reads++
+			return threshold
+		},
+	})
+	ctx := context.Background()
+
+	// Two wrong passwords (threshold 2), then even the right one is locked.
+	for i := 1; i <= 2; i++ {
+		if _, err := svc.VerifyPassword(ctx, user.Username, "wrong"); !apperr.HasCode(err, apperr.CodeUnauthorized) {
+			t.Fatalf("attempt %d = %v, want 40100", i, err)
+		}
+	}
+	if _, err := svc.VerifyPassword(ctx, user.Username, "s3cret-passphrase"); !apperr.HasCode(err, apperr.CodeRateLimited) {
+		t.Fatalf("attempt 3 = %v, want 42900 (threshold 2)", err)
+	}
+	if reads != 3 {
+		t.Errorf("threshold reads = %d, want one per attempt (3)", reads)
+	}
+
+	// A reader answering <=0 (unreadable setting) degrades to the default 5:
+	// reset the counter, then confirm exactly 5 failures are still needed.
+	threshold = 0
+	failures.hardReset()
+	for i := 1; i <= auth.DefaultFailThreshold; i++ {
+		if _, err := svc.VerifyPassword(ctx, user.Username, "wrong"); !apperr.HasCode(err, apperr.CodeUnauthorized) {
+			t.Fatalf("fallback attempt %d = %v, want 40100", i, err)
+		}
+	}
+	if _, err := svc.VerifyPassword(ctx, user.Username, "wrong"); !apperr.HasCode(err, apperr.CodeRateLimited) {
+		t.Errorf("fallback attempt 6 = %v, want 42900 (default threshold 5)", err)
+	}
 }
 
 // --- verify password: account status -------------------------------------

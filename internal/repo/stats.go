@@ -55,18 +55,18 @@ func NewStatsRepository(pool *pgxpool.Pool) *StatsRepository {
 	return &StatsRepository{pool: pool}
 }
 
-// rangeClause maps range=7d|30d to a SQL interval; empty = today only.
-func rangeClause(range_ string, args *[]any) string {
+// rangeClause maps range=7d|30d to an interval on a trusted timestamp column.
+// Empty or unsupported ranges add no filter.
+func rangeClause(column, range_ string, args *[]any) string {
 	switch range_ {
 	case "7d":
 		*args = append(*args, "7 days")
-		return fmt.Sprintf(" AND u.created_at >= now() - $%d::interval", len(*args))
 	case "30d":
 		*args = append(*args, "30 days")
-		return fmt.Sprintf(" AND u.created_at >= now() - $%d::interval", len(*args))
 	default:
 		return ""
 	}
+	return fmt.Sprintf(" AND %s >= now() - $%d::interval", column, len(*args))
 }
 
 // dateClause pins a single UTC day (the by-* endpoints accept date= OR range=).
@@ -75,7 +75,7 @@ func dateClause(date string, args *[]any) string {
 		return ""
 	}
 	*args = append(*args, date)
-	return fmt.Sprintf(" AND u.created_at >= $%d::date AND u.created_at < $%d::date + interval '1 day'", len(*args)-1, len(*args))
+	return fmt.Sprintf(" AND u.created_at >= $%d::date AND u.created_at < $%d::date + interval '1 day'", len(*args), len(*args))
 }
 
 // Overview aggregates one day (or today when date is empty) and loads the
@@ -116,9 +116,11 @@ func (r *StatsRepository) Overview(ctx context.Context, date string) (StatsOverv
 func (r *StatsRepository) ByDimension(ctx context.Context, dimension, date, range_ string) ([]StatsRow, error) {
 	var groupExpr string
 	join := ""
+	orderBy := "COALESCE(SUM(u.cost), 0) DESC, dim ASC"
 	switch dimension {
 	case "day":
 		groupExpr = "to_char(date_trunc('day', u.created_at), 'YYYY-MM-DD')"
+		orderBy = "dim ASC"
 	case "model":
 		groupExpr = "u.model"
 	case "user":
@@ -138,7 +140,7 @@ func (r *StatsRepository) ByDimension(ctx context.Context, dimension, date, rang
 	}
 
 	args := []any{}
-	where := " WHERE 1=1" + dateClause(date, &args) + rangeClause(range_, &args)
+	where := " WHERE 1=1" + dateClause(date, &args) + rangeClause("u.created_at", range_, &args)
 
 	query := `
 		SELECT ` + groupExpr + ` AS dim,
@@ -151,7 +153,7 @@ func (r *StatsRepository) ByDimension(ctx context.Context, dimension, date, rang
 		       COALESCE(SUM(u.profit), 0)
 		FROM usage_logs u` + join + where + `
 		GROUP BY dim
-		ORDER BY cost DESC
+		ORDER BY ` + orderBy + `
 		LIMIT 500`
 
 	rows, err := r.pool.Query(ctx, query, args...)

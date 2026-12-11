@@ -76,7 +76,7 @@ type modelRequest struct {
 }
 
 func (p *Pricing) listModels(c *gin.Context) {
-	rows, err := p.Prices.ListOnSale(c.Request.Context())
+	rows, err := p.Prices.ListAll(c.Request.Context())
 	if err != nil {
 		httpx.Error(c, internal(err))
 		return

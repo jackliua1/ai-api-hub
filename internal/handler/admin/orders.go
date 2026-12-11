@@ -18,14 +18,26 @@ import (
 type OrderAdminService interface {
 	Confirm(ctx context.Context, adminID, orderID int64) (contract.AdminOrder, error)
 	Reject(ctx context.Context, adminID, orderID int64, reason string) (contract.AdminOrder, error)
-	List(ctx context.Context, status, q string, page, pageSize int) (contract.Page[contract.AdminOrder], error)
+	List(ctx context.Context, status, q, orderBy string, page, pageSize int) (contract.Page[contract.AdminOrder], error)
 }
 
-// ListOrdersAdmin handles GET /api/admin/orders?status=&q=&page=.
+// orderSortKeys is the /orders sort whitelist: front-end field name → SQL
+// expression over the orders alias.
+var orderSortKeys = map[string]string{
+	"created_at": "o.created_at",
+	"amount":     "o.amount",
+}
+
+// ListOrdersAdmin handles GET /api/admin/orders?status=&q=&sort=&order=&page=.
 func ListOrdersAdmin(svc OrderAdminService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		page, pageSize := adminPaging(c)
-		result, err := svc.List(c.Request.Context(), c.Query("status"), c.Query("q"), page, pageSize)
+		orderBy, err := sortClause(c, orderSortKeys, "")
+		if err != nil {
+			httpx.Error(c, err)
+			return
+		}
+		result, err := svc.List(c.Request.Context(), c.Query("status"), c.Query("q"), orderBy, page, pageSize)
 		if err != nil {
 			httpx.Error(c, err)
 			return

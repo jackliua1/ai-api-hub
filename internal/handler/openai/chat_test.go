@@ -40,6 +40,9 @@ type world struct {
 	mr     *miniredis.Miniredis
 	rdb    *redis.Client
 	engine *gin.Engine
+	// v1 is the gateway pipeline itself, exposed so tests can attach optional
+	// pieces (e.g. the alert webhook pusher) before the first request.
+	v1 *gateway.Service
 }
 
 // encryptKey mirrors the ENCRYPT_KEY a deployment would carry (base64 form).
@@ -80,7 +83,7 @@ func newWorld(t *testing.T) *world {
 		V1Authn:  gateway.NewKeyAuthn(repo.NewAPIKeyRepository(pool), rdb, arrears),
 		V1Models: modelsDeps(pool, rules),
 	})
-	return &world{pool: pool, mr: mr, rdb: rdb, engine: engine}
+	return &world{pool: pool, mr: mr, rdb: rdb, engine: engine, v1: v1}
 }
 
 // seedUpstream creates provider+channel+model+mapping pointing at the fake
@@ -251,7 +254,7 @@ func TestChatCompletionRejectsBadKeyAndUnknownModel(t *testing.T) {
 	defer vendor.Close()
 	w.seedUpstream(t, 1.0, vendor.URL)
 
-	rec := w.chat(t, "sk-wrong", `{"model":"e2e-model","messages":[]}`)
+	rec := w.chat(t, "sk-wrong", `{"model":"e2e-model","messages":[{"role":"user","content":"hi"}]}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", rec.Code)
 	}
@@ -259,7 +262,7 @@ func TestChatCompletionRejectsBadKeyAndUnknownModel(t *testing.T) {
 
 	// An existing key asking for an unlisted model → 404 model_not_found.
 	_, key := w.seedUpstream(t, 1.0, vendor.URL)
-	rec = w.chat(t, key, `{"model":"no-such","messages":[]}`)
+	rec = w.chat(t, key, `{"model":"no-such","messages":[{"role":"user","content":"hi"}]}`)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want 404", rec.Code)
 	}
@@ -279,7 +282,7 @@ func TestChatCompletionRateLimitedCarriesRetryAfter(t *testing.T) {
 		t.Fatalf("preset rate bucket: %v", err)
 	}
 
-	rec := w.chat(t, key, `{"model":"e2e-model","messages":[]}`)
+	rec := w.chat(t, key, `{"model":"e2e-model","messages":[{"role":"user","content":"hi"}]}`)
 	if rec.Code != http.StatusTooManyRequests {
 		t.Fatalf("status = %d, want 429", rec.Code)
 	}

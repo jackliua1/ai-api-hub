@@ -7,7 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -29,7 +31,7 @@ type UsersAdminService interface {
 	SetRemark(ctx context.Context, adminID, userID int64, remark *string) error
 	Kick(ctx context.Context, adminID, userID int64) error
 	ResetPassword(ctx context.Context, adminID, userID int64, newPassword string) error
-	Search(ctx context.Context, q, status, role string, page, pageSize int) (contract.Page[contract.AdminUser], error)
+	Search(ctx context.Context, q, status, role, orderBy string, page, pageSize int) (contract.Page[contract.AdminUser], error)
 	Detail(ctx context.Context, userID int64) (contract.AdminUser, error)
 }
 
@@ -53,10 +55,25 @@ func MountUsers(g *gin.RouterGroup, svc UsersAdminService, keys *apikey.Service,
 	}
 }
 
+// userSortKeys is the /users sort whitelist: the front-end field name of each
+// sortable column mapped to its SQL expression (total_spent reuses the scalar
+// subquery of the projection so the ordering matches the displayed value).
+var userSortKeys = map[string]string{
+	"created_at":    "u.created_at",
+	"balance":       "u.balance",
+	"total_spent":   "COALESCE((SELECT SUM(ul.cost) FROM usage_logs ul WHERE ul.user_id = u.id), 0)",
+	"last_login_at": "u.last_login_at",
+}
+
 func listUsers(svc UsersAdminService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		page, pageSize := adminPaging(c)
-		result, err := svc.Search(c.Request.Context(), c.Query("q"), c.Query("status"), c.Query("role"), page, pageSize)
+		orderBy, err := sortClause(c, userSortKeys, "")
+		if err != nil {
+			httpx.Error(c, err)
+			return
+		}
+		result, err := svc.Search(c.Request.Context(), c.Query("q"), c.Query("status"), c.Query("role"), orderBy, page, pageSize)
 		if err != nil {
 			httpx.Error(c, err)
 			return
@@ -285,11 +302,17 @@ func getUserTransactions(ledger handleruser.PanelRepo) gin.HandlerFunc {
 		}
 		items := make([]contract.Transaction, 0, len(rows))
 		for _, row := range rows {
+			createdAt, err := time.Parse(time.RFC3339Nano, row.CreatedAt)
+			if err != nil {
+				httpx.Error(c, internal(fmt.Errorf("parse transaction %d created_at: %w", row.ID, err)))
+				return
+			}
 			items = append(items, contract.Transaction{
 				ID: row.ID, Type: row.Type, Amount: row.Amount,
 				BalanceAfter: row.BalanceAfter, Remark: row.Remark,
 				OrderID: row.OrderID, OrderNo: row.OrderNo,
 				UsageLogID: row.UsageLogID, RequestID: row.RequestID,
+				CreatedAt: createdAt,
 			})
 		}
 		httpx.OK(c, contract.Page[contract.Transaction]{Items: items, Total: total, Page: page, PageSize: pageSize})

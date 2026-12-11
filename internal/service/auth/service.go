@@ -115,8 +115,16 @@ func (r RegisterResult) IsPending() bool {
 // the M1 defaults.
 type Config struct {
 	// FailThreshold is the number of consecutive failed logins that locks a
-	// username. <=0 selects DefaultFailThreshold (5).
+	// username. <=0 selects DefaultFailThreshold (5). Ignored when
+	// FailThresholdFn is set.
 	FailThreshold int
+	// FailThresholdFn reads login_fail_threshold per login verification (M3:
+	// the settings-table value, cached ~30s by the admin Reader, so one call
+	// per attempt is negligible next to an argon2id hash). A returned value
+	// <=0 selects DefaultFailThreshold — same fallback as the static field.
+	// nil keeps the static FailThreshold, which is what every pre-M3 test
+	// constructs with.
+	FailThresholdFn func(ctx context.Context) int
 	// AgreementVersion is recorded when RegisterInput.AgreedVersion is empty.
 	// Blank selects DefaultAgreementVersion.
 	AgreementVersion string
@@ -131,7 +139,7 @@ type Service struct {
 	store            UserStore
 	failures         FailureStore
 	mode             RegisterModeProvider
-	failThreshold    int
+	failThreshold    func(ctx context.Context) int
 	agreementVersion string
 	sessions         SessionRevoker
 }
@@ -140,16 +148,20 @@ type Service struct {
 // only needs store, login needs both); mode may be nil and then defaults to
 // open registration; cfg may be nil.
 func New(store UserStore, failures FailureStore, mode RegisterModeProvider, cfg *Config) *Service {
+	// The threshold resolves per attempt: a settings-backed function when
+	// wired, otherwise the static field (or the default) frozen here.
 	s := &Service{
 		store:            store,
 		failures:         failures,
 		mode:             mode,
-		failThreshold:    DefaultFailThreshold,
+		failThreshold:    staticFailThreshold(DefaultFailThreshold),
 		agreementVersion: DefaultAgreementVersion,
 	}
 	if cfg != nil {
-		if cfg.FailThreshold > 0 {
-			s.failThreshold = cfg.FailThreshold
+		if cfg.FailThresholdFn != nil {
+			s.failThreshold = cfg.FailThresholdFn
+		} else if cfg.FailThreshold > 0 {
+			s.failThreshold = staticFailThreshold(cfg.FailThreshold)
 		}
 		if v := strings.TrimSpace(cfg.AgreementVersion); v != "" {
 			s.agreementVersion = v
@@ -157,6 +169,24 @@ func New(store UserStore, failures FailureStore, mode RegisterModeProvider, cfg 
 		s.sessions = cfg.Sessions
 	}
 	return s
+}
+
+// staticFailThreshold pins one value; the <=0 guard lives at the read site so
+// a settings function and a static value share the same fallback.
+func staticFailThreshold(n int) func(context.Context) int {
+	return func(context.Context) int { return n }
+}
+
+// threshold resolves the effective lockout threshold for one verification.
+// A reader that fails or answers <=0 degrades to the design default: an
+// unreadable setting must never disable (0) or infinitely tighten (negative)
+// the lockout.
+func (s *Service) threshold(ctx context.Context) int {
+	n := s.failThreshold(ctx)
+	if n <= 0 {
+		return DefaultFailThreshold
+	}
+	return n
 }
 
 // Register creates an account according to settings.register_mode.
@@ -295,7 +325,10 @@ func (s *Service) VerifyPassword(ctx context.Context, username, password string)
 	if err != nil {
 		return repo.User{}, apperr.New(apperr.CodeInternal).WithCause(err)
 	}
-	if count >= int64(s.failThreshold) {
+	// The threshold is read per attempt (design 4.10 keeps it in settings):
+	// an administrator lowering it unlocks already-counted users on the very
+	// next try, raising it re-locks without a restart.
+	if count >= int64(s.threshold(ctx)) {
 		return repo.User{}, apperr.New(apperr.CodeRateLimited).
 			WithCause(fmt.Errorf("login locked: %d consecutive failures, %s remaining", count, remaining))
 	}
