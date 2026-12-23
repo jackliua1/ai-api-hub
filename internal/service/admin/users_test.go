@@ -6,7 +6,9 @@ package admin_test
 
 import (
 	"context"
+	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,10 +26,12 @@ import (
 
 type auditRecorder struct {
 	actions []string
+	inputs  []repo.AuditInput
 }
 
 func (a *auditRecorder) Write(_ context.Context, in repo.AuditInput) error {
 	a.actions = append(a.actions, in.Action)
+	a.inputs = append(a.inputs, in)
 	return nil
 }
 
@@ -95,6 +99,28 @@ func TestCreateWithInitialBalanceWritesAdjustLedger(t *testing.T) {
 	}
 	if !containsAction(f.audit.actions, "user.create") {
 		t.Error("audit trail missing user.create")
+	}
+
+	// audit R1: the create trail carries its detail JSON and never the
+	// password in any form.
+	var createInput *repo.AuditInput
+	for i := range f.audit.inputs {
+		if f.audit.inputs[i].Action == "user.create" {
+			createInput = &f.audit.inputs[i]
+		}
+	}
+	if createInput == nil || len(createInput.Detail) == 0 {
+		t.Fatalf("user.create audit detail = %v, want non-empty JSON", createInput)
+	}
+	var createDetail map[string]any
+	if err := json.Unmarshal(createInput.Detail, &createDetail); err != nil {
+		t.Fatalf("unmarshal create detail %q: %v", createInput.Detail, err)
+	}
+	if createDetail["username"] != "opened-user" || createDetail["initial_balance"] != 25 {
+		t.Errorf("create detail = %v, want username + initial_balance", createDetail)
+	}
+	if detailJSON := string(createInput.Detail); strings.Contains(detailJSON, "pass-123456") {
+		t.Errorf("create detail %s leaks the password", detailJSON)
 	}
 
 	// Duplicate username → 40900.

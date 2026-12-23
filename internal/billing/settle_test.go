@@ -307,3 +307,36 @@ func TestSettleChatWritesPriceSnapshotAndMultiplier(t *testing.T) {
 		t.Errorf("remark = %q, want 'settle-model · ×2 晚高峰' (design 3.4 step 7)", remark)
 	}
 }
+
+// audit L1: a freeze-release failure after the settlement commit must not
+// reach the caller as an error. runBuffered treats err != nil as total
+// failure, so result + error together would drop an already-paid-for body
+// behind a 500. Redis is killed before the settle: the success path's only
+// Redis call is the post-commit release, so any release failure exercised
+// here is exactly the audited case.
+func TestSettleChatStillReturnsResultWhenReleaseFails(t *testing.T) {
+	f := seedSettleFixture(t, 10.0)
+	settler, _, mr := newTestSettler(t, f.Pool)
+
+	mr.Close()
+
+	res, err := settler.SettleChat(context.Background(), settleInput(t, f, 1_000_000, 1_000_000))
+	if err != nil {
+		t.Fatalf("SettleChat err = %v, want nil (release failure is log-only)", err)
+	}
+	if res.Status != billing.Settled || res.Cost != 6 || res.BalanceAfter != 4 {
+		t.Errorf("result = %+v, want settled cost 6 balance 4", res)
+	}
+	if got := balanceOf(t, f); got != 4 {
+		t.Errorf("balance = %v, want 4 (the deduct stands even though the release failed)", got)
+	}
+	// The money trail landed with the usage row in the same transaction.
+	var count int
+	if err := f.Pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM transactions WHERE user_id = $1`, f.UserID).Scan(&count); err != nil {
+		t.Fatalf("count transactions: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("transactions rows = %d, want 1", count)
+	}
+}

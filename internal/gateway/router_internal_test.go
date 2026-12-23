@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"ai-api-hub/internal/repo"
@@ -44,6 +45,14 @@ func collect(t *testing.T, iter func() (repo.ChannelCandidate, bool)) []int64 {
 		}
 		got = append(got, c.ChannelID)
 	}
+}
+
+// errGateBreaker models the audited Allow contract (audit L2): a Redis
+// read failure answers fail-open — ok=true with a non-nil error.
+type errGateBreaker struct{}
+
+func (errGateBreaker) Allow(context.Context, int64) (bool, error) {
+	return true, errors.New("redis down")
 }
 
 func TestPickerSingleChannel(t *testing.T) {
@@ -125,5 +134,18 @@ func TestPickerSkipSetWalksOnce(t *testing.T) {
 	got := collect(t, p.Iterate(context.Background(), plan, skip))
 	if len(got) != 1 || got[0] != 2 {
 		t.Errorf("candidates = %v, want only 2 (skip set respected)", got)
+	}
+}
+
+// audit L2: a breaker read failure must not skip the channel. Allow's
+// (true, err) is fail-open; the Picker logs the error and still hands the
+// candidate out instead of silently bypassing it.
+func TestPickerFailsOpenWhenBreakerErrors(t *testing.T) {
+	p := NewPicker(errGateBreaker{}, &fakeGateThrottle{})
+	plan := planOf(candidate(10, 10, 1), candidate(20, 20, 1))
+
+	got := collect(t, p.Iterate(context.Background(), plan, nil))
+	if len(got) != 2 || got[0] != 10 || got[1] != 20 {
+		t.Errorf("candidates = %v, want 10 then 20 (breaker read error must fail open)", got)
 	}
 }

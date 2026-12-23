@@ -7,8 +7,10 @@ package order
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -128,13 +130,22 @@ func (s *AdminService) adminView(ctx context.Context, o repo.Order, adminID *int
 	return contract.AdminOrderOf(o, username, confirmedByName)
 }
 
-// trail writes the audit row; failures never fail the operation.
+// trail writes the audit row; detail is serialized when passed (audit
+// R1) and failures never fail the operation (design 4.10: business is
+// authoritative).
 func (s *AdminService) trail(ctx context.Context, adminID int64, action string, orderID int64, detail any) {
 	if s.audit == nil {
 		return
 	}
-	if err := s.audit.Write(ctx, repo.AuditInput{AdminID: adminID, Action: action, TargetType: "orders", TargetID: orderID}); err != nil {
-		// Swallowed by contract (design 4.10): business is authoritative.
-		_ = err
+	input := repo.AuditInput{AdminID: adminID, Action: action, TargetType: "orders", TargetID: orderID}
+	if detail != nil {
+		if raw, err := json.Marshal(detail); err != nil {
+			slog.Warn("order: audit detail marshal failed", "action", action, "error", err)
+		} else {
+			input.Detail = raw
+		}
+	}
+	if err := s.audit.Write(ctx, input); err != nil {
+		slog.Warn("order: audit write failed", "action", action, "error", err)
 	}
 }

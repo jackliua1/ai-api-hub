@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"encoding/json"
+
 	"ai-api-hub/internal/apperr"
 	"ai-api-hub/internal/repo"
 	"ai-api-hub/internal/service/order"
@@ -18,6 +20,17 @@ import (
 type noopAudit struct{}
 
 func (noopAudit) Write(context.Context, repo.AuditInput) error { return nil }
+
+// captureAudit records AuditInputs for the audit-detail assertions
+// (audit R1).
+type captureAudit struct {
+	inputs []repo.AuditInput
+}
+
+func (a *captureAudit) Write(_ context.Context, in repo.AuditInput) error {
+	a.inputs = append(a.inputs, in)
+	return nil
+}
 
 func newAdminFixture(t *testing.T) (fixture, *order.AdminService, int64, int64) {
 	t.Helper()
@@ -36,6 +49,27 @@ func newAdminFixture(t *testing.T) (fixture, *order.AdminService, int64, int64) 
 
 	svc := order.NewAdmin(repo.NewOrderRepository(pool), pool, noopAudit{})
 	return f, svc, adminID, userID
+}
+
+// newCapturingAdminFixture additionally exposes a detail-capturing audit
+// recorder (audit R1).
+func newCapturingAdminFixture(t *testing.T) (fixture, *order.AdminService, int64, int64, *captureAudit) {
+	t.Helper()
+	f := newFixture(t)
+	pool := f.pool
+
+	var adminID, userID int64
+	suffix := strconv.FormatInt(time.Now().UnixNano(), 36)
+	if err := pool.QueryRow(context.Background(), `
+		INSERT INTO users (username, password_hash, role, status, signup_source)
+		VALUES ($1, 'argon2id-placeholder', 'admin', 'active', 'seed') RETURNING id`,
+		"admin-"+suffix).Scan(&adminID); err != nil {
+		t.Fatalf("seed admin: %v", err)
+	}
+	userID = f.newUser(t)
+	audit := &captureAudit{}
+	svc := order.NewAdmin(repo.NewOrderRepository(pool), pool, audit)
+	return f, svc, adminID, userID, audit
 }
 
 func balanceOf(t *testing.T, f fixture, userID int64) float64 {
@@ -134,5 +168,60 @@ func TestConfirmAfterUserCancelIsConflict(t *testing.T) {
 	}
 	if _, err := svc.Confirm(ctx, adminID, created.ID); !apperr.HasCode(err, apperr.CodeOrderProcessed) {
 		t.Errorf("confirm after cancel err = %v, want 40901", err)
+	}
+}
+
+// audit R1: the order trails carry their detail JSON (order_no, user_id,
+// amount, reason) instead of dropping the caller's map.
+func TestOrderAuditTrailCarriesDetail(t *testing.T) {
+	f, svc, adminID, userID, audit := newCapturingAdminFixture(t)
+	ctx := context.Background()
+
+	created, err := f.svc.Create(ctx, userID, order.CreateInput{Amount: 66.5})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+	if _, err := svc.Confirm(ctx, adminID, created.ID); err != nil {
+		t.Fatalf("Confirm: %v", err)
+	}
+	if len(audit.inputs) != 1 || audit.inputs[0].Action != "order.confirm" {
+		t.Fatalf("audit inputs = %+v, want one order.confirm row", audit.inputs)
+	}
+	if audit.inputs[0].TargetID != created.ID || audit.inputs[0].AdminID != adminID {
+		t.Errorf("confirm trail = %+v, want the confirmed order for the acting admin", audit.inputs[0])
+	}
+	if len(audit.inputs[0].Detail) == 0 {
+		t.Fatal("order.confirm detail is empty, want serialized JSON (audit R1)")
+	}
+	var confirmDetail map[string]any
+	if err := json.Unmarshal(audit.inputs[0].Detail, &confirmDetail); err != nil {
+		t.Fatalf("unmarshal confirm detail %q: %v", audit.inputs[0].Detail, err)
+	}
+	if confirmDetail["order_no"] != created.OrderNo || confirmDetail["amount"] != 66.5 {
+		t.Errorf("confirm detail = %v, want order_no + amount", confirmDetail)
+	}
+	if confirmDetail["user_id"] != float64(userID) {
+		t.Errorf("confirm detail user_id = %v, want %d", confirmDetail["user_id"], userID)
+	}
+
+	rejected, err := f.svc.Create(ctx, userID, order.CreateInput{Amount: 12})
+	if err != nil {
+		t.Fatalf("Create second: %v", err)
+	}
+	if _, err := svc.Reject(ctx, adminID, rejected.ID, "proof unreadable"); err != nil {
+		t.Fatalf("Reject: %v", err)
+	}
+	if len(audit.inputs) != 2 || audit.inputs[1].Action != "order.reject" {
+		t.Fatalf("audit inputs after reject = %+v, want one order.reject row", audit.inputs)
+	}
+	if len(audit.inputs[1].Detail) == 0 {
+		t.Fatal("order.reject detail is empty, want serialized JSON (audit R1)")
+	}
+	var rejectDetail map[string]any
+	if err := json.Unmarshal(audit.inputs[1].Detail, &rejectDetail); err != nil {
+		t.Fatalf("unmarshal reject detail %q: %v", audit.inputs[1].Detail, err)
+	}
+	if rejectDetail["reason"] != "proof unreadable" {
+		t.Errorf("reject detail = %v, want the reason", rejectDetail)
 	}
 }

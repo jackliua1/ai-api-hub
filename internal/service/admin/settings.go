@@ -179,12 +179,14 @@ func (r *Reader) ArrearsBlock(ctx context.Context) bool {
 	return v != "off"
 }
 
-// RegisterMode returns the current register_mode via the auth parser
-// (fallback open when unset).
+// RegisterMode returns the current register_mode via the auth parser. An
+// unset row is an explicit deployment choice and stays open; an unreadable
+// one must never fall back to open (audit L3) — the error propagates and
+// auth.Service fails the registration closed with an internal error.
 func (r *Reader) RegisterMode(ctx context.Context) (auth.RegisterMode, error) {
 	v, err := r.Get(ctx, SettingRegisterMode)
 	if err != nil {
-		return auth.RegisterModeOpen, nil
+		return "", fmt.Errorf("admin: read register_mode: %w", err)
 	}
 	return auth.ParseRegisterMode(v)
 }

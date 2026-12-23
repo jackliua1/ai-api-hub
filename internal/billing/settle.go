@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -214,13 +215,17 @@ func (s *Settler) SettleChat(ctx context.Context, in SettleInput) (SettleResult,
 
 	// Step 5: release only after the commit. A release failure here is not
 	// fatal to the result (the money moved) — it leaks a freeze that the TTL
-	// backstop clears within 10 minutes; logged by the handler's error path.
+	// backstop clears within 10 minutes. Log it and return the settled
+	// result cleanly: result + error together made runBuffered drop an
+	// already-paid-for body with a 500 (audit L1).
 	if s.freezer != nil && in.Estimate > 0 {
 		if rerr := s.freezer.Release(ctx, in.UserID, in.KeyID, in.Estimate); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("billing: release freeze after commit: %w", rerr))
+			slog.Error("billing: release freeze after commit",
+				"user_id", in.UserID, "key_id", in.KeyID, "estimate", in.Estimate,
+				"usage_log_id", logID, "error", rerr)
 		}
 	}
-	return SettleResult{Status: Settled, Cost: priced.Cost, BalanceAfter: balanceAfter, UsageLogID: logID}, err
+	return SettleResult{Status: Settled, Cost: priced.Cost, BalanceAfter: balanceAfter, UsageLogID: logID}, nil
 }
 
 // settleFailed runs the 既成事实 branch (design 3.4 结算失败处理) after the

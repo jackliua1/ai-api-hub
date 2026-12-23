@@ -6,8 +6,10 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -275,10 +277,22 @@ func adminUserView(row repo.AdminUserRow) contract.AdminUser {
 	}
 }
 
-// trail is the nil-safe audit writer.
+// trail is the nil-safe audit writer. Detail is serialized JSON when the
+// caller passes one (audit R1); the trail must never break the business
+// request, so a marshal or write failure degrades to a log line.
 func (s *Users) trail(ctx context.Context, adminID int64, action string, targetID int64, detail any) {
 	if s.audit == nil {
 		return
 	}
-	_ = s.audit.Write(ctx, repo.AuditInput{AdminID: adminID, Action: action, TargetType: "users", TargetID: targetID})
+	input := repo.AuditInput{AdminID: adminID, Action: action, TargetType: "users", TargetID: targetID}
+	if detail != nil {
+		if raw, err := json.Marshal(detail); err != nil {
+			slog.Warn("admin: audit detail marshal failed", "action", action, "error", err)
+		} else {
+			input.Detail = raw
+		}
+	}
+	if err := s.audit.Write(ctx, input); err != nil {
+		slog.Warn("admin: audit write failed", "action", action, "error", err)
+	}
 }

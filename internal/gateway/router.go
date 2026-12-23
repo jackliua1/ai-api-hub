@@ -11,6 +11,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand"
 
 	"ai-api-hub/internal/apperr"
@@ -111,8 +112,14 @@ func (p *Picker) Iterate(ctx context.Context, plan repo.RoutePlan, skip map[int6
 
 			skip[chosen.ChannelID] = true // consumed whether or not we hand it out
 
-			if ok, err := p.breaker.Allow(ctx, chosen.ChannelID); err != nil || !ok {
-				continue // open breaker (or unreadable → treat as closed channel? no: fail open below)
+			// Audit L2: Allow returning (true, err) means fail-open — a
+			// Redis hiccup must not skip the channel. Skip only when the
+			// gate says closed; the error is logged, the attempt proceeds.
+			if ok, err := p.breaker.Allow(ctx, chosen.ChannelID); err != nil {
+				slog.Warn("gateway: breaker check failed, failing open",
+					"channel_id", chosen.ChannelID, "error", err)
+			} else if !ok {
+				continue // breaker open: silently bypass (bypass never feeds the breaker)
 			}
 			if !p.throttle.AllowChannel(ctx, chosen.ChannelID, chosen.RateLimitRPM) {
 				continue // over its upstream budget: 顺延下一个,不喂熔断 (design 5.4)

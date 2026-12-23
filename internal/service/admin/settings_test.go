@@ -281,3 +281,34 @@ func (fakeFailuresStub) RecordFailure(context.Context, string) (int64, error) {
 func (fakeFailuresStub) Reset(context.Context, string) error { return nil }
 
 func newFakeFailures() auth.FailureStore { return fakeFailuresStub{} }
+
+// audit L3: an unreadable settings read must not silently yield open
+// registration. The database path (not just the cache) is broken here, so
+// the error propagates and auth.Service fails the request closed.
+func TestRegisterModeReadErrorDoesNotFallBackToOpen(t *testing.T) {
+	f := newOpsFixture(t)
+	ctx := context.Background()
+
+	if _, err := f.pool.Exec(ctx, `ALTER TABLE settings RENAME TO settings_down`); err != nil {
+		t.Fatalf("break settings read: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = f.pool.Exec(context.Background(), `ALTER TABLE IF EXISTS settings_down RENAME TO settings`)
+	})
+
+	mode, err := f.reader.RegisterMode(ctx)
+	if err == nil {
+		t.Fatalf("RegisterMode err = nil mode = %q, want an error (fail closed)", mode)
+	}
+	if mode != "" {
+		t.Errorf("mode = %q, want empty on a read failure", mode)
+	}
+	// End to end: the registration request itself fails with an internal
+	// error instead of opening signups.
+	_, rerr := f.authSvc.Register(ctx, auth.RegisterInput{
+		Username: "cannot-register", Password: "pass-123456", Agreed: true,
+	})
+	if !apperr.HasCode(rerr, apperr.CodeInternal) {
+		t.Errorf("register err = %v, want 50000 (fail closed)", rerr)
+	}
+}

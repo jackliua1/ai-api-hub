@@ -7,8 +7,10 @@ package billing
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -177,10 +179,21 @@ func (s *Settlements) maybeClearArrears(ctx context.Context, userID int64) error
 	return s.arrears.ClearArrears(ctx, userID)
 }
 
-// trail is the nil-safe audit writer.
+// trail is the nil-safe audit writer; Detail is serialized when passed
+// (audit R1) and failures never break the operation.
 func (s *Settlements) trail(ctx context.Context, adminID int64, action string, targetID int64, detail any) {
 	if s.audit == nil {
 		return
 	}
-	_ = s.audit.Write(ctx, repo.AuditInput{AdminID: adminID, Action: action, TargetType: "usage_logs", TargetID: targetID})
+	input := repo.AuditInput{AdminID: adminID, Action: action, TargetType: "usage_logs", TargetID: targetID}
+	if detail != nil {
+		if raw, err := json.Marshal(detail); err != nil {
+			slog.Warn("billing: audit detail marshal failed", "action", action, "error", err)
+		} else {
+			input.Detail = raw
+		}
+	}
+	if err := s.audit.Write(ctx, input); err != nil {
+		slog.Warn("billing: audit write failed", "action", action, "error", err)
+	}
 }

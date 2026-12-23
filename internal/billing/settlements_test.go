@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"encoding/json"
+
 	"github.com/alicebob/miniredis/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -26,6 +28,25 @@ import (
 type noopAudit struct{}
 
 func (noopAudit) Write(_ context.Context, _ repo.AuditInput) error { return nil }
+
+// captureAudit records every AuditInput for the audit-detail assertions
+// (audit R1).
+type captureAudit struct {
+	inputs []repo.AuditInput
+}
+
+func (a *captureAudit) Write(_ context.Context, in repo.AuditInput) error {
+	a.inputs = append(a.inputs, in)
+	return nil
+}
+
+// newCapturingSettlements builds the state machine with a detail-capturing
+// audit recorder.
+func newCapturingSettlements(t *testing.T, pool *pgxpool.Pool, rdb *redis.Client) (*billing.Settlements, *captureAudit) {
+	t.Helper()
+	audit := &captureAudit{}
+	return billing.NewSettlements(pool, billing.NewRedisArrearsStore(rdb), audit), audit
+}
 
 type settleFixture2 struct {
 	pool   *pgxpool.Pool
@@ -225,4 +246,58 @@ func stringsIndex(s, sub string) int {
 		}
 	}
 	return -1
+}
+
+// audit R1: the collect/waive trails carry their detail JSON (user_id,
+// collected/cost, reason) instead of dropping the caller's map.
+func TestCollectAndWaiveAuditTrailCarriesDetail(t *testing.T) {
+	f := newSettleFixture2(t, 5.0)
+	usageID := f.seedFailedUsage(t, 2.5)
+	svc, audit := newCapturingSettlements(t, f.pool, f.rdb)
+	ctx := context.Background()
+
+	collect, err := svc.Collect(ctx, 7, usageID)
+	if err != nil {
+		t.Fatalf("Collect: %v", err)
+	}
+	if collect.Collected != 2.5 {
+		t.Errorf("collected = %v, want 2.5", collect.Collected)
+	}
+	if len(audit.inputs) != 1 || audit.inputs[0].Action != "settlement.collect" {
+		t.Fatalf("audit inputs = %+v, want one settlement.collect row", audit.inputs)
+	}
+	if audit.inputs[0].TargetID != usageID || audit.inputs[0].AdminID != 7 {
+		t.Errorf("collect trail = %+v, want target usage row for admin 7", audit.inputs[0])
+	}
+	if len(audit.inputs[0].Detail) == 0 {
+		t.Fatal("settlement.collect detail is empty, want serialized JSON (audit R1)")
+	}
+	var collectDetail map[string]any
+	if err := json.Unmarshal(audit.inputs[0].Detail, &collectDetail); err != nil {
+		t.Fatalf("unmarshal collect detail %q: %v", audit.inputs[0].Detail, err)
+	}
+	if collectDetail["user_id"] != float64(f.userID) || collectDetail["collected"] != 2.5 || collectDetail["cost"] != 2.5 {
+		t.Errorf("collect detail = %v, want user_id/collected/cost", collectDetail)
+	}
+
+	// Waive after a fresh failed row: the mandatory reason lands in the
+	// detail.
+	usageID2 := f.seedFailedUsage(t, 1.0)
+	before := len(audit.inputs)
+	if err := svc.Waive(ctx, 7, usageID2, "goodwill"); err != nil {
+		t.Fatalf("Waive: %v", err)
+	}
+	if len(audit.inputs) != before+1 || audit.inputs[before].Action != "settlement.waive" {
+		t.Fatalf("audit inputs after waive = %+v, want one settlement.waive row", audit.inputs)
+	}
+	if len(audit.inputs[before].Detail) == 0 {
+		t.Fatal("settlement.waive detail is empty, want serialized JSON (audit R1)")
+	}
+	var waiveDetail map[string]any
+	if err := json.Unmarshal(audit.inputs[before].Detail, &waiveDetail); err != nil {
+		t.Fatalf("unmarshal waive detail %q: %v", audit.inputs[before].Detail, err)
+	}
+	if waiveDetail["reason"] != "goodwill" || waiveDetail["user_id"] != float64(f.userID) {
+		t.Errorf("waive detail = %v, want user_id + reason", waiveDetail)
+	}
 }

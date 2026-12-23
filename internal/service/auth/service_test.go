@@ -244,6 +244,24 @@ func wantCode(t *testing.T, err error, code int) {
 	}
 }
 
+// audit L3 contract: a provider read error must fail the registration
+// closed with an internal error, never fall back to open.
+func TestRegisterProviderErrorFailsClosed(t *testing.T) {
+	store, failures := newFakeStore(), newFakeFailures()
+	svc := newService(store, failures, func(context.Context) (auth.RegisterMode, error) {
+		return "", errors.New("settings db down")
+	})
+
+	res, err := svc.Register(context.Background(), validRegisterInput())
+	if err == nil {
+		t.Fatalf("Register succeeded with user %+v, want an internal error", res)
+	}
+	wantCode(t, err, apperr.CodeInternal)
+	if store.registerInput != nil {
+		t.Error("store.Register called despite the mode read failure")
+	}
+}
+
 // --- register: register_mode ---------------------------------------------
 
 func TestRegisterOpenWithoutInviteCreatesPendingUser(t *testing.T) {
